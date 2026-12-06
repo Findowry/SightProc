@@ -1,5 +1,7 @@
 #include "core/DesktopEntryIndex.h"
 
+#include "core/Lang.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -124,10 +126,6 @@ void parseExecLine(const QString& execLine, QString& outExecBin, QString& outFla
 
 } // namespace
 
-DesktopEntryIndex::DesktopEntryIndex() {
-    reload();
-}
-
 void DesktopEntryIndex::reload() {
     m_entries.clear();
     m_byDesktopIdLower.clear();
@@ -148,6 +146,7 @@ void DesktopEntryIndex::reload() {
     for (const QString& dir : dirs) {
         scanDirectory(dir);
     }
+    m_loaded = true;
 }
 
 void DesktopEntryIndex::scanDirectory(const QString& rootDir) {
@@ -248,7 +247,8 @@ void DesktopEntryIndex::scanDirectory(const QString& rootDir) {
 
         DesktopAppMeta meta;
         meta.desktopId = desktopId;
-        meta.name = !nameTr.isEmpty() ? nameTr : (!nameDefault.isEmpty() ? nameDefault : desktopId);
+        meta.nameDefault = !nameDefault.isEmpty() ? nameDefault : desktopId;
+        meta.nameTr = nameTr;
         meta.iconName = iconName;
         meta.startupWmClass = wmClass;
         meta.noDisplay = noDisplay;
@@ -350,6 +350,16 @@ QString DesktopEntryIndex::findIconByProcessName(const QString& comm,
         }
     }
     return {};
+}
+
+QString DesktopAppMeta::localizedName() const {
+    if (currentLanguage() == Language::Turkish && !nameTr.isEmpty()) {
+        return nameTr;
+    }
+    if (!nameDefault.isEmpty()) {
+        return nameDefault;
+    }
+    return !nameTr.isEmpty() ? nameTr : desktopId;
 }
 
 } // namespace sysmon

@@ -8,6 +8,7 @@
 #include <QVector>
 
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace sysmon {
@@ -61,6 +62,7 @@ public:
 
     void updateProcesses(const QVector<ProcessInfo>& incoming);
     void retranslate();
+    void clearIconCache();
 
     [[nodiscard]] const ProcessInfo* processForIndex(const QModelIndex& index) const;
     [[nodiscard]] QModelIndex indexForPid(int pid) const;
@@ -82,6 +84,9 @@ private:
     void eraseSubtreeFromMap(Node* node);
     void rebuildTree(const QVector<ProcessInfo>& processes);
     void emitDataChangedRecursive(Node* parentNode, const QModelIndex& parentIdx);
+    void updateSurvivingRecursive(Node* parentNode,
+                                  const QModelIndex& parentIdx,
+                                  const std::unordered_map<int, const ProcessInfo*>& incomingByPid);
     [[nodiscard]] QIcon resolveProcessIcon(const ProcessInfo& proc) const;
 
     bool m_treeMode{true};

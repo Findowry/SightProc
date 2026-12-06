@@ -48,10 +48,6 @@ void ScaledRowDelegate::setScalePercent(int percent) {
     m_scalePercent = std::clamp(percent, 70, 200);
 }
 
-void ScaledRowDelegate::setBaseRowHeight(int basePx) {
-    m_baseHeight = std::max(18, basePx);
-}
-
 QSize ScaledRowDelegate::sizeHint(const QStyleOptionViewItem& option,
                                   const QModelIndex& index) const {
     QSize sz = QStyledItemDelegate::sizeHint(option, index);

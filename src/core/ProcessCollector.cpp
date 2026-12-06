@@ -79,26 +79,6 @@ bool readSmallFile(const char* path, std::string& out) {
     return true;
 }
 
-QString stateDescription(char stateChar) {
-    switch (stateChar) {
-    case 'R':
-        return QStringLiteral("Çalışıyor (R)");
-    case 'S':
-        return QStringLiteral("Uyuyor (S)");
-    case 'D':
-        return QStringLiteral("Disk Uykusu (D)");
-    case 'T':
-    case 't':
-        return QStringLiteral("Durduruldu (%1)").arg(QLatin1Char(stateChar));
-    case 'Z':
-        return QStringLiteral("Zombi (Z)");
-    case 'I':
-        return QStringLiteral("Boşta (I)");
-    default:
-        return QStringLiteral("Diğer (%1)").arg(QLatin1Char(stateChar));
-    }
-}
-
 std::uint64_t parseMemValueWithUnit(std::string_view sv) {
     sv = std::string_view(sysfs::trim(sv));
     while (!sv.empty() && std::isdigit(static_cast<unsigned char>(sv.front())) == 0) {
@@ -196,6 +176,10 @@ ProcessCollector::ProcessCollector(NvmlBridge& nvml)
     m_currentUid = static_cast<std::uint32_t>(::getuid());
 }
 
+void ProcessCollector::initialize() {
+    m_desktopIndex.reload();
+}
+
 QString ProcessCollector::resolveUsername(std::uint32_t uid) {
     if (const auto it = m_uidCache.find(uid); it != m_uidCache.end()) {
         return it->second;
@@ -217,6 +201,10 @@ QString ProcessCollector::resolveUsername(std::uint32_t uid) {
 }
 
 ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingGpus) {
+    if (!m_desktopIndex.isLoaded()) {
+        m_desktopIndex.reload();
+    }
+
     ProcessSnapshot snapshot;
     snapshot.timestampMs = QDateTime::currentMSecsSinceEpoch();
     snapshot.currentUserUid = m_currentUid;
@@ -233,6 +221,7 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
     const auto tcpRates = m_sockDiag.collectTcpInodeRates(safeDt);
     const auto nvmlProcs = m_nvml.queryAllProcessMetrics(probeSleepingGpus);
 
+    std::unordered_map<ProcKey, CachedStaticInfo, ProcKeyHash> nextStaticCache;
     std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> nextCpuTicks;
     std::unordered_map<ProcKey, PrevIo, ProcKeyHash> nextIoBytes;
     std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> nextDrmNs;
@@ -259,12 +248,6 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             continue;
         }
 
-        std::snprintf(pathBuf, sizeof(pathBuf), "/proc/%d", pid);
-        struct stat procSt{};
-        if (::stat(pathBuf, &procSt) != 0) {
-            continue;
-        }
-
         std::snprintf(pathBuf, sizeof(pathBuf), "/proc/%d/stat", pid);
         if (!readSmallFile(pathBuf, statContent)) {
             continue;
@@ -279,11 +262,10 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
 
         ProcessInfo proc;
         proc.pid = pid;
-        proc.uid = static_cast<std::uint32_t>(procSt.st_uid);
-        proc.user = resolveUsername(proc.uid);
-        proc.name = QString::fromUtf8(
+        const QString rawComm = QString::fromUtf8(
             statContent.data() + openParen + 1,
             static_cast<qsizetype>(closeParen - openParen - 1));
+        proc.name = rawComm;
 
         std::uint64_t utime = 0;
         std::uint64_t stime = 0;
@@ -314,10 +296,34 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             proc.niceValue = static_cast<int>(niceVal);
             proc.threads = std::max(1, static_cast<int>(numThreads));
             proc.startTimeTicks = starttime;
-            proc.stateText = stateDescription(proc.stateChar);
         }
 
         const ProcKey key{pid, starttime};
+        if (const auto sIt = m_staticCache.find(key);
+            sIt != m_staticCache.end() && sIt->second.rawComm == rawComm) {
+            proc.uid = sIt->second.uid;
+            proc.user = sIt->second.user;
+            proc.exePath = sIt->second.exePath;
+            nextStaticCache.emplace(key, sIt->second);
+        } else {
+            std::snprintf(pathBuf, sizeof(pathBuf), "/proc/%d", pid);
+            struct stat procSt{};
+            if (::stat(pathBuf, &procSt) != 0) {
+                continue;
+            }
+            proc.uid = static_cast<std::uint32_t>(procSt.st_uid);
+            proc.user = resolveUsername(proc.uid);
+
+            std::snprintf(pathBuf, sizeof(pathBuf), "/proc/%d/exe", pid);
+            const ssize_t exeLen = ::readlink(pathBuf, linkBuf, sizeof(linkBuf) - 1);
+            if (exeLen > 0) {
+                linkBuf[exeLen] = '\0';
+                proc.exePath = QString::fromUtf8(linkBuf, static_cast<qsizetype>(exeLen));
+            }
+            nextStaticCache.emplace(
+                key, CachedStaticInfo{proc.uid, proc.user, proc.exePath, rawComm});
+        }
+
         const std::uint64_t procTicks = utime + stime;
         nextCpuTicks.emplace(key, procTicks);
 
@@ -374,14 +380,6 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
         if (proc.cmdline.isEmpty()) {
             proc.isKernelThread = (proc.ppid == 2 || proc.pid == 2);
             proc.cmdline = QStringLiteral("[%1]").arg(proc.name);
-        }
-
-        // Yürütülebilir dosya yolu
-        std::snprintf(pathBuf, sizeof(pathBuf), "/proc/%d/exe", pid);
-        const ssize_t exeLen = ::readlink(pathBuf, linkBuf, sizeof(linkBuf) - 1);
-        if (exeLen > 0) {
-            linkBuf[exeLen] = '\0';
-            proc.exePath = QString::fromUtf8(linkBuf, static_cast<qsizetype>(exeLen));
         }
 
         // Linux çekirdeği /proc/[pid]/stat içindeki comm değerini 15 baytta keser.
@@ -581,6 +579,7 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
 
     ::closedir(procDir);
 
+    m_staticCache = std::move(nextStaticCache);
     m_prevCpuTicks = std::move(nextCpuTicks);
     m_prevIoBytes = std::move(nextIoBytes);
     m_prevDrmNs = std::move(nextDrmNs);
@@ -662,7 +661,7 @@ QVector<ApplicationInfo> ProcessCollector::buildApplications(
                 }
                 return ResolvedApp{
                     QStringLiteral("desktop:%1").arg(meta->desktopId.toLower()),
-                    meta->name,
+                    meta->localizedName(),
                     meta->iconName,
                     meta->desktopId,
                 };
@@ -718,7 +717,7 @@ QVector<ApplicationInfo> ProcessCollector::buildApplications(
             pidAppMap.insert(p.pid,
                              ResolvedApp{
                                  QStringLiteral("desktop:%1").arg(meta->desktopId.toLower()),
-                                 meta->name,
+                                 meta->localizedName(),
                                  meta->iconName,
                                  meta->desktopId,
                              });

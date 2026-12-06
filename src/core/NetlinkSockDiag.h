@@ -32,6 +32,7 @@ private:
     };
 
     bool ensureSocketOpen();
+    void resetSocket();
     void queryFamily(std::uint8_t family,
                      std::unordered_map<std::uint64_t, InodeCounters>& outCounters);
 

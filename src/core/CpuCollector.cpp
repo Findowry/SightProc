@@ -54,17 +54,24 @@ bool parseCoreIndexFromDir(const std::string& name, int& outId) {
         })) {
         return false;
     }
-    outId = std::stoi(std::string(digits));
+    int parsed = 0;
+    const auto [ptr, ec] = std::from_chars(
+        digits.data(), digits.data() + digits.size(), parsed);
+    if (ec != std::errc{} || ptr != digits.data() + digits.size() || parsed < 0) {
+        return false;
+    }
+    outId = parsed;
     return true;
 }
 
 } // namespace
 
-CpuCollector::CpuCollector() {
-    initStaticMetadata();
-}
-
 void CpuCollector::initStaticMetadata() {
+    if (m_metadataInitialized) {
+        return;
+    }
+    m_metadataInitialized = true;
+
     utsname uts{};
     if (uname(&uts) == 0) {
         m_architecture = QString::fromUtf8(uts.machine);
@@ -211,6 +218,10 @@ void CpuCollector::initStaticMetadata() {
 CpuTelemetry CpuCollector::collect(double elapsedSec,
                                    double packageTempC,
                                    const QVector<ThermalSensor>& thermals) {
+    if (!m_metadataInitialized) {
+        initStaticMetadata();
+    }
+
     CpuTelemetry out;
     out.modelName = m_modelName;
     out.vendor = m_vendor;

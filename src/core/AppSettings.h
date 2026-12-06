@@ -4,8 +4,12 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QHash>
 #include <QObject>
 #include <QStringList>
+#include <QVariant>
+
+class QTimer;
 
 namespace sysmon {
 
@@ -39,6 +43,9 @@ public:
     };
 
     static AppSettings& instance();
+    ~AppSettings() override;
+
+    void flushPendingSaves();
 
     [[nodiscard]] Language language() const noexcept { return m_language; }
     void setLanguage(Language lang);
@@ -50,10 +57,10 @@ public:
     void setProbeSleepingGpus(bool enable);
 
     [[nodiscard]] int tableOpacityPercent() const noexcept { return m_tableOpacityPercent; }
-    void setTableOpacityPercent(int percent);
+    void setTableOpacityPercent(int percent, bool persistImmediately = false);
 
     [[nodiscard]] int tabScalePercent(int tabIndex) const noexcept;
-    void setTabScalePercent(int tabIndex, int percent);
+    void setTabScalePercent(int tabIndex, int percent, bool persistImmediately = false);
     void resetTabScale(int tabIndex);
     static int defaultTabScalePercent(int tabIndex) noexcept;
 
@@ -64,10 +71,10 @@ public:
     void setCategoryColor(HardwareCategory cat, const QColor& color);
 
     [[nodiscard]] double chartLineWidth() const noexcept { return m_chartLineWidth; }
-    void setChartLineWidth(double width);
+    void setChartLineWidth(double width, bool persistImmediately = false);
 
     [[nodiscard]] int chartFillOpacityPercent() const noexcept { return m_chartFillOpacityPercent; }
-    void setChartFillOpacityPercent(int percent);
+    void setChartFillOpacityPercent(int percent, bool persistImmediately = false);
 
     [[nodiscard]] bool chartShowGrid() const noexcept { return m_chartShowGrid; }
     void setChartShowGrid(bool show);
@@ -124,6 +131,9 @@ private:
     explicit AppSettings(QObject* parent = nullptr);
     [[nodiscard]] QColor defaultPresetColor(HardwareCategory cat, ColorPreset preset) const;
     void load();
+    void writeImmediate(const QString& key, const QVariant& value);
+    void removeImmediate(const QString& key);
+    void scheduleSave(const QString& key, const QVariant& value);
 
     Language m_language{Language::English};
     int m_refreshIntervalMs{1000};
@@ -148,6 +158,8 @@ private:
     QStringList m_selectedThermalSensors;
     CpuViewMode m_cpuViewMode{CpuViewMode::Overall};
     QByteArray m_performanceSplitterState;
+    QHash<QString, QVariant> m_pendingWrites;
+    QTimer* m_saveTimer{nullptr};
 };
 
 } // namespace sysmon

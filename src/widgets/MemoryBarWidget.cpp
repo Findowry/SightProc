@@ -66,10 +66,13 @@ void MemoryBarWidget::paintEvent(QPaintEvent*) {
         float cl = 0.0f;
         usedCol.getHslF(&uh, &us, &ul);
         cacheCol.getHslF(&ch, &cs, &cl);
+        if (uh < 0.0f) {
+            uh = 0.55f;
+        }
         const float diff = std::fabs(uh - ch);
-        if (std::min(diff, 1.0f - diff) < 0.12f) {
+        if (ch < 0.0f || std::min(diff, 1.0f - diff) < 0.12f) {
             cacheCol = QColor::fromHslF(std::fmod(uh + 0.35f, 1.0f),
-                                        std::clamp(us, 0.35f, 0.85f),
+                                        std::clamp(us > 0.1f ? us : 0.65f, 0.35f, 0.85f),
                                         std::clamp(ul, 0.35f, 0.65f));
         }
     }

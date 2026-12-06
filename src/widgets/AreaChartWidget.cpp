@@ -118,39 +118,11 @@ void AreaChartWidget::setSecondarySeriesEnabled(bool enabled) {
     update();
 }
 
-void AreaChartWidget::setMaxSamples(std::size_t count) {
-    const std::size_t clamped = std::clamp<std::size_t>(count, 2, kMaxCapacity - 2);
-    if (m_maxSamples == clamped) {
-        return;
-    }
-    m_maxSamples = clamped;
-    m_hoverIndex = -1;
-    update();
-}
-
 void AreaChartWidget::setCustomPrimaryColor(const QColor& color) {
     if (m_customPrimaryColor == color) {
         return;
     }
     m_customPrimaryColor = color;
-    update();
-}
-
-void AreaChartWidget::setCustomSecondaryColor(const QColor& color) {
-    if (m_customSecondaryColor == color) {
-        return;
-    }
-    m_customSecondaryColor = color;
-    update();
-}
-
-void AreaChartWidget::clearCustomColors() {
-    if (!m_customPrimaryColor.isValid() && !m_customSecondaryColor.isValid()) {
-        return;
-    }
-    QColor empty;
-    m_customPrimaryColor = empty;
-    m_customSecondaryColor = empty;
     update();
 }
 
@@ -607,9 +579,6 @@ QColor AreaChartWidget::primarySeriesColor() const {
 }
 
 QColor AreaChartWidget::secondarySeriesColor() const {
-    if (m_customSecondaryColor.isValid()) {
-        return m_customSecondaryColor;
-    }
     const QColor primary = primarySeriesColor();
     const QColor link = QApplication::palette().color(QPalette::Link);
 

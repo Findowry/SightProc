@@ -35,9 +35,11 @@ class ProcessesTab : public QWidget {
 
 public:
     explicit ProcessesTab(QWidget* parent = nullptr);
+    void clearIconCache();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 public slots:
     void onProcessSnapshot(const sysmon::ProcessSnapshot& snapshot);

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -116,9 +117,21 @@ int runDumpTelemetry() {
 
     std::cout << "\n=== FANS (" << hw.fans.size() << ") & THERMALS (" << hw.thermals.size() << ") ===\n";
     for (const auto& f : hw.fans) {
+        const std::string modeStr = [&f]() -> std::string {
+            switch (f.pwmEnableMode) {
+            case 0:
+                return "Full Speed";
+            case 1:
+                return "Manual";
+            case 2:
+                return "Automatic";
+            default:
+                return (f.pwmEnableMode >= 0) ? std::to_string(f.pwmEnableMode) : "—";
+            }
+        }();
         std::cout << "  " << f.label.toStdString() << ": " << f.rpm << " RPM"
                   << " | PWM: " << sysmon::fmt::formatPercent(f.pwmPercent, 0).toStdString()
-                  << " (" << f.pwmControlMode.toStdString() << ")"
+                  << " (" << modeStr << ")"
                   << " | Paired: " << f.pairedTempLabel.toStdString()
                   << " " << sysmon::fmt::formatTemp(f.pairedTempC).toStdString() << "\n";
     }
@@ -246,7 +259,7 @@ int main(int argc, char* argv[]) {
     QApplication::setOrganizationName(QStringLiteral("sightproc"));
     QApplication::setApplicationName(QStringLiteral("sightproc"));
     QApplication::setApplicationDisplayName(QStringLiteral("SightProc"));
-    QApplication::setApplicationVersion(QStringLiteral("1.1.1"));
+    QApplication::setApplicationVersion(QStringLiteral(SIGHTPROC_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("sightproc"));
 
     QIcon appIcon(QStringLiteral(":/icons/sightproc.svg"));

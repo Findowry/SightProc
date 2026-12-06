@@ -5,7 +5,6 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
-#include <system_error>
 
 namespace sysmon::fmt {
 

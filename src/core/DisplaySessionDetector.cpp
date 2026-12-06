@@ -1,10 +1,8 @@
 #include "DisplaySessionDetector.h"
-#include "FormatUtils.h"
 
 #include <QByteArray>
 #include <QFile>
 
-#include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
 #include <sys/socket.h>

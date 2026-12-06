@@ -9,6 +9,7 @@
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
@@ -123,6 +124,19 @@ void ApplicationsTab::retranslateUi() {
     m_searchEdit->setPlaceholderText(trText("Search applications...", "Uygulama ara..."));
     m_model->retranslate();
     updateCountLabel();
+}
+
+void ApplicationsTab::clearIconCache() {
+    if (m_model) {
+        m_model->clearIconCache();
+    }
+}
+
+void ApplicationsTab::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::StyleChange || event->type() == QEvent::ThemeChange) {
+        clearIconCache();
+    }
+    QWidget::changeEvent(event);
 }
 
 void ApplicationsTab::onProcessSnapshot(const ProcessSnapshot& snapshot) {

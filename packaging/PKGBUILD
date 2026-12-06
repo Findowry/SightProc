@@ -1,14 +1,14 @@
 # Maintainer: SightProc Contributors
 # SightProc Arch Linux PKGBUILD
-# After tagging v1.1.1 on GitHub, update sha256sums with `updpkgsums`.
+# After tagging v1.1.2 on GitHub, update sha256sums with `updpkgsums`.
 
 pkgname=sightproc
-pkgver=1.1.1
+pkgver=1.1.2
 pkgrel=1
 pkgdesc='Qt6 Widgets C++20 based GNU/Linux system monitor'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Findowry/SightProc'
-license=('MIT')
+license=('GPL-3.0-or-later')
 depends=('qt6-base' 'qt6-svg' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja')
 optdepends=(

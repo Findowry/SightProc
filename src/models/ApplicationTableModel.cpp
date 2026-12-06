@@ -7,6 +7,10 @@
 
 namespace sysmon {
 
+namespace {
+constexpr qsizetype kMaxIconCacheSize = 1024;
+} // namespace
+
 ApplicationTableModel::ApplicationTableModel(QObject* parent)
     : QAbstractTableModel(parent) {}
 
@@ -76,6 +80,9 @@ QIcon ApplicationTableModel::resolveIcon(const QString& iconName) const {
     }
     if (resolved.isNull()) {
         resolved = QIcon::fromTheme(QStringLiteral("application-x-executable"));
+    }
+    if (m_iconCache.size() >= kMaxIconCacheSize) {
+        m_iconCache.clear();
     }
     m_iconCache.insert(key, resolved);
     return resolved;
@@ -241,6 +248,18 @@ void ApplicationTableModel::updateApplications(const QVector<ApplicationInfo>& i
 
 void ApplicationTableModel::retranslate() {
     emit headerDataChanged(Qt::Horizontal, 0, ColCount - 1);
+}
+
+void ApplicationTableModel::clearIconCache() {
+    if (m_iconCache.isEmpty()) {
+        return;
+    }
+    m_iconCache.clear();
+    if (!m_rows.isEmpty()) {
+        emit dataChanged(index(0, ColName),
+                         index(static_cast<int>(m_rows.size()) - 1, ColName),
+                         {Qt::DecorationRole});
+    }
 }
 
 const ApplicationInfo* ApplicationTableModel::applicationAt(int row) const {

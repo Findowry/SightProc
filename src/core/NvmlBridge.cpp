@@ -118,11 +118,6 @@ bool NvmlBridge::ensureInitialized() {
     return ensureInitializedLocked();
 }
 
-bool NvmlBridge::isAvailable() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_initialized;
-}
-
 bool NvmlBridge::ensureInitializedLocked() {
     if (m_initialized) {
         return true;

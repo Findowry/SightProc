@@ -6,10 +6,85 @@
 #include <QSet>
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 #include <utility>
 
 namespace sysmon {
+
+namespace {
+
+constexpr qsizetype kMaxIconCacheSize = 1024;
+
+bool diffProcessColumns(const ProcessInfo& prev,
+                        const ProcessInfo& next,
+                        int& outFirstCol,
+                        int& outLastCol) noexcept {
+    int first = ProcessTreeModel::ColCount;
+    int last = -1;
+    auto mark = [&](int col) {
+        if (col < first) {
+            first = col;
+        }
+        if (col > last) {
+            last = col;
+        }
+    };
+
+    if (prev.name != next.name ||
+        prev.iconName != next.iconName ||
+        prev.cmdline != next.cmdline ||
+        prev.threads != next.threads ||
+        prev.niceValue != next.niceValue ||
+        prev.ppid != next.ppid) {
+        mark(ProcessTreeModel::ColName);
+    }
+    if (prev.uid != next.uid || prev.user != next.user) {
+        mark(ProcessTreeModel::ColUser);
+    }
+    if (prev.stateChar != next.stateChar) {
+        mark(ProcessTreeModel::ColState);
+    }
+    if (std::fabs(prev.cpuPercent - next.cpuPercent) > 1e-4) {
+        mark(ProcessTreeModel::ColCpu);
+    }
+    if (prev.rssBytes != next.rssBytes) {
+        mark(ProcessTreeModel::ColMemoryRss);
+    }
+    if (prev.sharedBytes != next.sharedBytes) {
+        mark(ProcessTreeModel::ColMemoryShared);
+    }
+    if (prev.ioReadable != next.ioReadable ||
+        (next.ioReadable &&
+         (std::fabs(prev.diskReadBytesPerSec - next.diskReadBytesPerSec) > 1e-3 ||
+          std::fabs(prev.diskWriteBytesPerSec - next.diskWriteBytesPerSec) > 1e-3))) {
+        mark(ProcessTreeModel::ColDiskIo);
+    }
+    if (prev.netReadable != next.netReadable ||
+        prev.tcpSocketCount != next.tcpSocketCount ||
+        (next.netReadable &&
+         (std::fabs(prev.netRxBytesPerSec - next.netRxBytesPerSec) > 1e-3 ||
+          std::fabs(prev.netTxBytesPerSec - next.netTxBytesPerSec) > 1e-3))) {
+        mark(ProcessTreeModel::ColNetwork);
+    }
+    if (prev.hasGpuMetrics != next.hasGpuMetrics ||
+        (next.hasGpuMetrics && std::fabs(prev.gpuPercent - next.gpuPercent) > 1e-4)) {
+        mark(ProcessTreeModel::ColGpuPercent);
+    }
+    if (prev.hasGpuMetrics != next.hasGpuMetrics ||
+        (next.hasGpuMetrics && prev.gpuMemBytes != next.gpuMemBytes)) {
+        mark(ProcessTreeModel::ColGpuMemory);
+    }
+
+    if (last < first) {
+        return false;
+    }
+    outFirstCol = first;
+    outLastCol = last;
+    return true;
+}
+
+} // namespace
 
 ProcessTreeModel::ProcessTreeModel(QObject* parent)
     : QAbstractItemModel(parent)
@@ -129,6 +204,9 @@ QIcon ProcessTreeModel::resolveProcessIcon(const ProcessInfo& proc) const {
         resolved = QIcon::fromTheme(QStringLiteral("application-x-executable"));
     }
 
+    if (m_iconCache.size() >= kMaxIconCacheSize) {
+        m_iconCache.clear();
+    }
     m_iconCache.insert(key, resolved);
     return resolved;
 }
@@ -292,6 +370,14 @@ void ProcessTreeModel::retranslate() {
     emitDataChangedRecursive(m_root.get(), QModelIndex());
 }
 
+void ProcessTreeModel::clearIconCache() {
+    if (m_iconCache.isEmpty()) {
+        return;
+    }
+    m_iconCache.clear();
+    emitDataChangedRecursive(m_root.get(), QModelIndex());
+}
+
 void ProcessTreeModel::emitDataChangedRecursive(Node* parentNode, const QModelIndex& parentIdx) {
     if (!parentNode || parentNode->children.empty()) {
         return;
@@ -302,6 +388,68 @@ void ProcessTreeModel::emitDataChangedRecursive(Node* parentNode, const QModelIn
         Node* childNode = parentNode->children[static_cast<std::size_t>(r)].get();
         if (!childNode->children.empty()) {
             emitDataChangedRecursive(childNode, index(r, 0, parentIdx));
+        }
+    }
+}
+
+void ProcessTreeModel::updateSurvivingRecursive(
+    Node* parentNode,
+    const QModelIndex& parentIdx,
+    const std::unordered_map<int, const ProcessInfo*>& incomingByPid) {
+    if (!parentNode || parentNode->children.empty()) {
+        return;
+    }
+
+    int runStart = -1;
+    int runEnd = -1;
+    int runFirstCol = ColCount;
+    int runLastCol = -1;
+
+    auto flushRun = [&]() {
+        if (runStart >= 0 && runFirstCol <= runLastCol) {
+            emit dataChanged(index(runStart, runFirstCol, parentIdx),
+                             index(runEnd, runLastCol, parentIdx));
+        }
+        runStart = -1;
+        runEnd = -1;
+        runFirstCol = ColCount;
+        runLastCol = -1;
+    };
+
+    const int count = static_cast<int>(parentNode->children.size());
+    for (int r = 0; r < count; ++r) {
+        Node* childNode = parentNode->children[static_cast<std::size_t>(r)].get();
+        const auto inIt = incomingByPid.find(childNode->info.pid);
+        if (inIt != incomingByPid.end()) {
+            const ProcessInfo& next = *(inIt->second);
+            int firstCol = ColCount;
+            int lastCol = -1;
+            const bool changed = diffProcessColumns(childNode->info, next, firstCol, lastCol);
+            childNode->info = next;
+            if (changed) {
+                if (runStart >= 0 && r == runEnd + 1 &&
+                    firstCol == runFirstCol && lastCol == runLastCol) {
+                    runEnd = r;
+                } else {
+                    flushRun();
+                    runStart = r;
+                    runEnd = r;
+                    runFirstCol = firstCol;
+                    runLastCol = lastCol;
+                }
+            } else {
+                flushRun();
+            }
+        } else {
+            flushRun();
+        }
+    }
+    flushRun();
+
+    for (int r = 0; r < count; ++r) {
+        Node* childNode = parentNode->children[static_cast<std::size_t>(r)].get();
+        if (!childNode->children.empty()) {
+            updateSurvivingRecursive(childNode, index(r, 0, parentIdx), incomingByPid);
         }
     }
 }
@@ -420,14 +568,8 @@ void ProcessTreeModel::updateProcesses(const QVector<ProcessInfo>& incoming) {
         endRemoveRows();
     }
 
-    // 2. Hayatta kalan süreç verilerini yerinde güncelle ve dataChanged yayınla.
-    for (auto it = m_pidToNode.constBegin(); it != m_pidToNode.constEnd(); ++it) {
-        const auto inIt = incomingByPid.find(it.key());
-        if (inIt != incomingByPid.end()) {
-            it.value()->info = *(inIt->second);
-        }
-    }
-    emitDataChangedRecursive(m_root.get(), QModelIndex());
+    // 2. Hayatta kalan süreç verilerini yerinde güncelle ve yalnızca değişen hücreler için dataChanged yayınla.
+    updateSurvivingRecursive(m_root.get(), QModelIndex(), incomingByPid);
 
     // 3. Yeni doğan süreçleri üstten alta doğru artımlı ekle.
     QVector<const ProcessInfo*> pendingInsert;

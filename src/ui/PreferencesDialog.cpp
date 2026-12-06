@@ -151,6 +151,9 @@ void PreferencesDialog::setupUi() {
                 AppSettings::instance().setTabScalePercent(i, val);
             }
         });
+        connect(m_tabScaleSliders[i], &QSlider::sliderReleased, this, []() {
+            AppSettings::instance().flushPendingSaves();
+        });
         connect(m_tabScaleResets[i], &QPushButton::clicked, this, [i]() {
             AppSettings::instance().resetTabScale(i);
         });
@@ -258,6 +261,9 @@ void PreferencesDialog::setupUi() {
     root->addLayout(btnRow);
 
     connect(m_closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+    connect(this, &QDialog::finished, this, [](int) {
+        AppSettings::instance().flushPendingSaves();
+    });
 
     connect(m_langCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         if (m_syncing) {
@@ -281,6 +287,9 @@ void PreferencesDialog::setupUi() {
             AppSettings::instance().setTableOpacityPercent(val);
         }
     });
+    connect(m_opacitySlider, &QSlider::sliderReleased, this, []() {
+        AppSettings::instance().flushPendingSaves();
+    });
     connect(m_applyPresetBtn, &QPushButton::clicked, this, [this]() {
         const auto preset = static_cast<AppSettings::ColorPreset>(
             m_presetCombo->currentData().toInt());
@@ -296,6 +305,9 @@ void PreferencesDialog::setupUi() {
         if (!m_syncing) {
             AppSettings::instance().setChartFillOpacityPercent(val);
         }
+    });
+    connect(m_fillOpacitySlider, &QSlider::sliderReleased, this, []() {
+        AppSettings::instance().flushPendingSaves();
     });
     connect(m_gridCheck, &QCheckBox::toggled, this, [this](bool on) {
         if (!m_syncing) {

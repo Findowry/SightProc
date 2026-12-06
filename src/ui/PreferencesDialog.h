@@ -3,7 +3,6 @@
 #include "core/AppSettings.h"
 
 #include <QDialog>
-#include <QVector>
 
 class QCheckBox;
 class QComboBox;

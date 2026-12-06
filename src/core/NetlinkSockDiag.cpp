@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -27,6 +28,10 @@ struct DiagRequest {
 } // namespace
 
 NetlinkSockDiag::~NetlinkSockDiag() {
+    resetSocket();
+}
+
+void NetlinkSockDiag::resetSocket() {
     if (m_sockFd >= 0) {
         ::close(m_sockFd);
         m_sockFd = -1;
@@ -56,11 +61,16 @@ void NetlinkSockDiag::queryFamily(std::uint8_t family,
         return;
     }
 
+    if (++m_seq == 0U) {
+        ++m_seq;
+    }
+    const std::uint32_t expectedSeq = m_seq;
+
     DiagRequest request{};
     request.nlh.nlmsg_len = sizeof(DiagRequest);
     request.nlh.nlmsg_type = SOCK_DIAG_BY_FAMILY;
     request.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
-    request.nlh.nlmsg_seq = ++m_seq;
+    request.nlh.nlmsg_seq = expectedSeq;
     request.nlh.nlmsg_pid = 0;
 
     request.req.sdiag_family = family;
@@ -82,14 +92,30 @@ void NetlinkSockDiag::queryFamily(std::uint8_t family,
     msg.msg_iovlen = 1;
 
     if (::sendmsg(m_sockFd, &msg, 0) < 0) {
+        if (errno != EINTR) {
+            resetSocket();
+        }
         return;
     }
 
     std::vector<std::uint8_t> buf(65536);
 
-    for (;;) {
+    constexpr int kMaxRecvIterations = 4096;
+    for (int iter = 0; iter < kMaxRecvIterations; ++iter) {
         const ssize_t received = ::recv(m_sockFd, buf.data(), buf.size(), 0);
-        if (received <= 0) {
+        if (received < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            const int err = errno;
+            resetSocket();
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                (void)ensureSocketOpen();
+            }
+            break;
+        }
+        if (received == 0) {
+            resetSocket();
             break;
         }
 
@@ -102,6 +128,15 @@ void NetlinkSockDiag::queryFamily(std::uint8_t family,
 
             if (nlh.nlmsg_len < sizeof(nlmsghdr) || offset + nlh.nlmsg_len > totalBytes) {
                 break;
+            }
+
+            if (nlh.nlmsg_seq != expectedSeq) {
+                const std::size_t nlStep = NLMSG_ALIGN(nlh.nlmsg_len);
+                if (nlStep == 0) {
+                    break;
+                }
+                offset += nlStep;
+                continue;
             }
 
             if (nlh.nlmsg_type == NLMSG_DONE) {

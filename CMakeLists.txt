@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(SightProc VERSION 1.1.1 LANGUAGES CXX)
+project(SightProc VERSION 1.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -93,6 +93,10 @@ add_executable(sightproc
 
 target_include_directories(sightproc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_compile_definitions(sightproc PRIVATE
+    SIGHTPROC_VERSION="${PROJECT_VERSION}"
 )
 
 target_link_libraries(sightproc PRIVATE

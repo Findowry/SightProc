@@ -42,7 +42,6 @@ public:
     NvmlBridge& operator=(const NvmlBridge&) = delete;
 
     [[nodiscard]] bool ensureInitialized();
-    [[nodiscard]] bool isAvailable() const;
     [[nodiscard]] bool queryDeviceByPciBusId(const QString& pciSlot, NvmlDeviceStats& out);
     [[nodiscard]] std::unordered_map<std::uint32_t, NvmlProcessMetrics>
     queryAllProcessMetrics(bool probeSleepingGpus);

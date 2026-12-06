@@ -58,10 +58,7 @@ public:
     void setUnitSuffix(const QString& unit);
     void setSeriesLabels(const QString& primaryLabel, const QString& secondaryLabel = {});
     void setSecondarySeriesEnabled(bool enabled);
-    void setMaxSamples(std::size_t count);
     void setCustomPrimaryColor(const QColor& color);
-    void setCustomSecondaryColor(const QColor& color);
-    void clearCustomColors();
     void setLineWidth(double width);
     void setFillOpacityPercent(int percent);
     void setGridVisible(bool visible);
@@ -154,7 +151,6 @@ private:
     bool m_secondaryEnabled{false};
 
     QColor m_customPrimaryColor;
-    QColor m_customSecondaryColor;
     double m_lineWidth{2.0};
     double m_fillTopAlpha{0.35};
     bool m_showGrid{true};

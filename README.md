@@ -131,11 +131,11 @@ sudo cmake --install build --prefix /usr
 
 ## AI-Assisted Development Notice
 
-SightProc's architecture, telemetry scope, Zero-QSS design constraints, and user experience were designed and directed by a human author. The C++20 and Qt6 Widgets source code was %100 generated using LLM coding agents. (No, not Claude)
+SightProc's architecture, telemetry scope, Zero-QSS design constraints, and user experience were designed and directed by a human author. The C++20 and Qt6 Widgets source code was %100 generated using LLM coding agents. (Antigravity)
 
 ## Why Did I Start This Project?
 I wanted a system monitor that was fast, lightweight, detailed, and respects my system theme. KDE System Monitor wasn't fast and didn't care much about my theme. Mission Center was almost the thing I wanted. It looked Windows-like on the performance tab and it was not basic (but also not as detailed as SightProc). Since it was originally a GTK4/Libadwaita app, I used it by changing .config/gtk-4.0/gtk.css but still, it didn't look that much of my system theme. Also, I liked how GNOME/MATE System Monitors can show more details and are fast. So, with vibe coding, this project was born.
 
 ## License
 
-All source code and [`data/icons/sightproc.svg`](data/icons/sightproc.svg) are released under the **MIT** license. See [`LICENSE`](LICENSE) for the full text.
+All source code and [`data/icons/sightproc.svg`](data/icons/sightproc.svg) are released under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [`LICENSE`](LICENSE) for the full text.

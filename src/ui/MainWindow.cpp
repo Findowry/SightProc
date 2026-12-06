@@ -305,9 +305,6 @@ void MainWindow::startWorkers() {
     connect(m_telemetryWorker, &TelemetryWorker::snapshotReady,
             this, &MainWindow::onTelemetrySummary,
             Qt::QueuedConnection);
-    connect(m_performanceTab, &PerformanceTab::probeSleepingGpusToggled,
-            m_telemetryWorker, &TelemetryWorker::setProbeSleepingGpus,
-            Qt::QueuedConnection);
 
     m_processWorker = new ProcessWorker(m_nvml);
     m_processWorker->setIntervalMs(s.refreshIntervalMs());
@@ -321,9 +318,6 @@ void MainWindow::startWorkers() {
             Qt::QueuedConnection);
     connect(m_processWorker, &ProcessWorker::snapshotReady,
             m_processesTab, &ProcessesTab::onProcessSnapshot,
-            Qt::QueuedConnection);
-    connect(m_performanceTab, &PerformanceTab::probeSleepingGpusToggled,
-            m_processWorker, &ProcessWorker::setProbeSleepingGpus,
             Qt::QueuedConnection);
 
     m_telemetryThread.start();
@@ -441,7 +435,7 @@ void MainWindow::showAboutDialog() {
     const QString desc = trText("Qt6 Widgets C++20 based GNU/Linux system monitor",
                                 "Qt6 Widgets C++20 tabanlı GNU/Linux sistem monitörü");
     box.setText(
-        QStringLiteral("<h3>SightProc 1.1.1</h3>"
+        QStringLiteral("<h3>SightProc " SIGHTPROC_VERSION "</h3>"
                        "<p>Your sight into /proc.</p>"
                        "<p>%1</p>"
                        "<p><a href=\"https://github.com/Findowry/SightProc\">"
@@ -507,6 +501,16 @@ void MainWindow::retranslateUi() {
 
 void MainWindow::changeEvent(QEvent* event) {
     if (event->type() == QEvent::StyleChange ||
+        event->type() == QEvent::ThemeChange) {
+        if (m_applicationsTab) {
+            m_applicationsTab->clearIconCache();
+        }
+        if (m_processesTab) {
+            m_processesTab->clearIconCache();
+        }
+    }
+    if (event->type() == QEvent::StyleChange ||
+        event->type() == QEvent::ThemeChange ||
         event->type() == QEvent::ApplicationPaletteChange ||
         event->type() == QEvent::PaletteChange) {
         applyAllAppearances();
@@ -519,6 +523,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     if (m_performanceTab) {
         m_performanceTab->saveLayoutState();
     }
+    AppSettings::instance().flushPendingSaves();
     shutdownWorkers();
     QMainWindow::closeEvent(event);
 }

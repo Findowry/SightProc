@@ -8,12 +8,15 @@ namespace sysmon {
 
 struct DesktopAppMeta {
     QString desktopId;
-    QString name;
+    QString nameDefault;
+    QString nameTr;
     QString iconName;
     QString execBinary;
     QString startupWmClass;
     QString flatpakId;
     bool noDisplay{false};
+
+    [[nodiscard]] QString localizedName() const;
 };
 
 /**
@@ -22,9 +25,10 @@ struct DesktopAppMeta {
  */
 class DesktopEntryIndex {
 public:
-    DesktopEntryIndex();
+    DesktopEntryIndex() = default;
 
     void reload();
+    [[nodiscard]] bool isLoaded() const noexcept { return m_loaded; }
 
     [[nodiscard]] int entryCount() const noexcept { return static_cast<int>(m_entries.size()); }
     [[nodiscard]] const DesktopAppMeta* findByDesktopId(const QString& id) const;
@@ -37,6 +41,7 @@ public:
 private:
     void scanDirectory(const QString& rootDir);
 
+    bool m_loaded{false};
     QVector<DesktopAppMeta> m_entries;
     QHash<QString, int> m_byDesktopIdLower;
     QHash<QString, int> m_byFlatpakIdLower;

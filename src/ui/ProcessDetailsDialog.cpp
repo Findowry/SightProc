@@ -6,7 +6,6 @@
 #include "widgets/ThemeUtils.h"
 
 #include <QAbstractItemView>
-#include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -24,9 +23,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
-#include <sstream>
+#include <iterator>
 #include <string>
 
 namespace sysmon {
@@ -154,25 +154,25 @@ void ProcessDetailsDialog::setupUi() {
 }
 
 void ProcessDetailsDialog::updateLiveInfo(const ProcessInfo& info) {
-    if (info.pid == m_info.pid) {
-        m_info = info;
-        populateOverview();
+    if (info.pid != m_info.pid) {
+        return;
     }
+    if (m_info.startTimeTicks != 0 && info.startTimeTicks != 0 &&
+        info.startTimeTicks != m_info.startTimeTicks) {
+        return;
+    }
+    m_info = info;
+    const QString hdrText = QStringLiteral("%1  (PID %2 · %3)")
+        .arg(m_info.name)
+        .arg(m_info.pid)
+        .arg(m_info.user);
+    if (m_headerLabel && m_headerLabel->text() != hdrText) {
+        m_headerLabel->setText(hdrText);
+    }
+    populateOverview();
 }
 
 void ProcessDetailsDialog::populateOverview() {
-    while (m_overviewForm->rowCount() > 0) {
-        const auto taken = m_overviewForm->takeRow(0);
-        delete taken.labelItem;
-        delete taken.fieldItem;
-    }
-    const QList<QWidget*> oldWidgets =
-        m_overviewForm->parentWidget()->findChildren<QWidget*>(
-            QString(), Qt::FindDirectChildrenOnly);
-    for (QWidget* w : oldWidgets) {
-        delete w;
-    }
-
     const QString cwd = readProcSymlink(m_info.pid, "cwd");
     const QString exe = m_info.exePath.isEmpty() ? readProcSymlink(m_info.pid, "exe") : m_info.exePath;
 
@@ -214,12 +214,29 @@ void ProcessDetailsDialog::populateOverview() {
          m_info.cgroupPath.isEmpty() ? QStringLiteral("—") : m_info.cgroupPath},
     };
 
-    for (const auto& [k, v] : rows) {
-        auto* kLbl = new QLabel(k + QLatin1Char(':'), m_overviewForm->parentWidget());
-        auto* vLbl = new QLabel(v, m_overviewForm->parentWidget());
-        vLbl->setWordWrap(true);
-        vLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        m_overviewForm->addRow(kLbl, vLbl);
+    const int rowCount = static_cast<int>(std::size(rows));
+    if (m_overviewRows.isEmpty()) {
+        m_overviewRows.reserve(rowCount);
+        for (const auto& [k, v] : rows) {
+            auto* kLbl = new QLabel(k + QLatin1Char(':'), m_overviewForm->parentWidget());
+            auto* vLbl = new QLabel(v, m_overviewForm->parentWidget());
+            vLbl->setWordWrap(true);
+            vLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            m_overviewForm->addRow(kLbl, vLbl);
+            m_overviewRows.push_back(qMakePair(kLbl, vLbl));
+        }
+        return;
+    }
+
+    const int n = std::min(rowCount, static_cast<int>(m_overviewRows.size()));
+    for (int i = 0; i < n; ++i) {
+        const QString keyText = rows[i].first + QLatin1Char(':');
+        if (m_overviewRows[i].first->text() != keyText) {
+            m_overviewRows[i].first->setText(keyText);
+        }
+        if (m_overviewRows[i].second->text() != rows[i].second) {
+            m_overviewRows[i].second->setText(rows[i].second);
+        }
     }
 }
 

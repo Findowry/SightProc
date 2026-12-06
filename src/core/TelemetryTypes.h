@@ -169,7 +169,6 @@ struct ThermalSensor {
     QString hwmonName;
     QString label;
     double tempC{-100.0};
-    double maxTempC{-100.0};
     double critTempC{-100.0};
 };
 
@@ -199,7 +198,7 @@ struct FanTelemetry {
     int minObservedRpm{0};
     int maxObservedRpm{0};
     double pwmPercent{-1.0};
-    QString pwmControlMode;
+    int pwmEnableMode{-1};
     QString pairedTempLabel;
     double pairedTempC{-100.0};
 };
@@ -227,7 +226,6 @@ struct ProcessInfo {
     QString iconName;
     QString user;
     char stateChar{'?'};
-    QString stateText;
     int niceValue{0};
     int threads{1};
     std::uint64_t startTimeTicks{0};

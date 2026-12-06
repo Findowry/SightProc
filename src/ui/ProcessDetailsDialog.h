@@ -3,6 +3,10 @@
 #include "core/TelemetryTypes.h"
 
 #include <QDialog>
+#include <QPair>
+#include <QVector>
+
+#include <cstdint>
 
 class QFormLayout;
 class QLabel;
@@ -23,6 +27,8 @@ class ProcessDetailsDialog : public QDialog {
 public:
     explicit ProcessDetailsDialog(const ProcessInfo& info, QWidget* parent = nullptr);
 
+    [[nodiscard]] int pid() const noexcept { return m_info.pid; }
+    [[nodiscard]] std::uint64_t startTimeTicks() const noexcept { return m_info.startTimeTicks; }
     void updateLiveInfo(const ProcessInfo& info);
 
 private slots:
@@ -39,6 +45,7 @@ private:
     ProcessInfo m_info;
     QTabWidget* m_tabs{nullptr};
     QFormLayout* m_overviewForm{nullptr};
+    QVector<QPair<QLabel*, QLabel*>> m_overviewRows;
     QLabel* m_headerLabel{nullptr};
     QTableWidget* m_statusTable{nullptr};
     QLineEdit* m_envSearch{nullptr};

@@ -5,10 +5,12 @@
 #include <sys/statvfs.h>
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -47,6 +49,33 @@ std::string unescapeMountString(const std::string& s) {
         }
     }
     return out;
+}
+
+bool isAllDigits(std::string_view sv) {
+    return !sv.empty() && std::all_of(sv.begin(), sv.end(), [](unsigned char c) {
+        return std::isdigit(c) != 0;
+    });
+}
+
+bool isMountSourceForDisk(std::string_view mountSource, std::string_view diskName) {
+    constexpr std::string_view kDevPrefix = "/dev/";
+    if (!mountSource.starts_with(kDevPrefix) || diskName.empty()) {
+        return false;
+    }
+    const std::string_view dev = mountSource.substr(kDevPrefix.size());
+    if (dev == diskName) {
+        return true;
+    }
+    if (!dev.starts_with(diskName)) {
+        return false;
+    }
+    const std::string_view suffix = dev.substr(diskName.size());
+    const bool endsWithDigit =
+        std::isdigit(static_cast<unsigned char>(diskName.back())) != 0;
+    if (endsWithDigit) {
+        return suffix.size() >= 2 && suffix.front() == 'p' && isAllDigits(suffix.substr(1));
+    }
+    return isAllDigits(suffix);
 }
 
 double readDiskHwmonTemp(const std::filesystem::path& blockDir) {
@@ -142,6 +171,10 @@ QVector<DiskTelemetry> DiskCollector::collect(double elapsedSec,
     }
 
     const double safeDt = std::max(elapsedSec, 0.001);
+    const std::size_t nvmeDiskCount = static_cast<std::size_t>(
+        std::count_if(diskNames.begin(), diskNames.end(), [](const std::string& n) {
+            return n.starts_with("nvme");
+        }));
 
     for (const auto& name : diskNames) {
         const std::filesystem::path devDir = blockRoot / name;
@@ -172,7 +205,7 @@ QVector<DiskTelemetry> DiskCollector::collect(double elapsedSec,
         }
 
         disk.tempC = readDiskHwmonTemp(devDir);
-        if (disk.tempC < -50.0 && name.starts_with("nvme")) {
+        if (disk.tempC < -50.0 && name.starts_with("nvme") && nvmeDiskCount == 1) {
             for (const auto& t : thermals) {
                 if (t.hwmonName == QStringLiteral("nvme")) {
                     disk.tempC = t.tempC;
@@ -181,9 +214,8 @@ QVector<DiskTelemetry> DiskCollector::collect(double elapsedSec,
             }
         }
 
-        const std::string devPrefix = "/dev/" + name;
         for (const auto& m : mounts) {
-            if (m.source == devPrefix || m.source.starts_with(devPrefix)) {
+            if (isMountSourceForDisk(m.source, name)) {
                 struct statvfs vfs{};
                 if (statvfs(m.target.c_str(), &vfs) == 0 && vfs.f_blocks > 0) {
                     const std::uint64_t total =

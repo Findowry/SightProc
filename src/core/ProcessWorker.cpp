@@ -24,6 +24,7 @@ void ProcessWorker::start() {
     m_timer = new QTimer(this);
     connect(m_timer, &QTimer::timeout, this, &ProcessWorker::onTimerTick);
 
+    m_collector.initialize();
     collectAndEmit();
 
     if (!m_paused && !m_stopped) {

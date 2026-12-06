@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QWidget>
 
+class QEvent;
 class QLabel;
 class QLineEdit;
 class QPoint;
@@ -25,6 +26,10 @@ class ApplicationsTab : public QWidget {
 
 public:
     explicit ApplicationsTab(QWidget* parent = nullptr);
+    void clearIconCache();
+
+protected:
+    void changeEvent(QEvent* event) override;
 
 public slots:
     void onProcessSnapshot(const sysmon::ProcessSnapshot& snapshot);

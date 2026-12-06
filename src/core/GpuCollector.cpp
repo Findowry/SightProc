@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -25,7 +27,13 @@ bool parseDrmCardNumber(const std::string& name, int& outNum) {
         })) {
         return false;
     }
-    outNum = std::stoi(std::string(digits));
+    int parsed = 0;
+    const auto [ptr, ec] = std::from_chars(
+        digits.data(), digits.data() + digits.size(), parsed);
+    if (ec != std::errc{} || ptr != digits.data() + digits.size() || parsed < 0) {
+        return false;
+    }
+    outNum = parsed;
     return true;
 }
 

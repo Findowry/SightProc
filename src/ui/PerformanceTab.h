@@ -47,9 +47,6 @@ public slots:
     void applyAppearance();
     void retranslateUi();
 
-signals:
-    void probeSleepingGpusToggled(bool enabled);
-
 private slots:
     void onDeviceSelectionChanged(const QModelIndex& current, const QModelIndex& previous);
     void onCpuViewModeChanged(int comboIndex);

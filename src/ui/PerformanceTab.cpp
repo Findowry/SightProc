@@ -59,6 +59,19 @@ QColor thermalSensorColor(int orderIndex) {
     return QColor::fromHslF(hue, isDark ? 0.85f : 0.78f, isDark ? 0.63f : 0.45f);
 }
 
+QString formatPwmControlMode(int mode) {
+    switch (mode) {
+    case 0:
+        return trText("Full Speed", "Tam Hız");
+    case 1:
+        return trText("Manual", "Manuel");
+    case 2:
+        return trText("Automatic", "Otomatik");
+    default:
+        return (mode >= 0) ? QString::number(mode) : QStringLiteral("—");
+    }
+}
+
 QString translateBatteryStatus(const QString& raw) {
     if (raw == QStringLiteral("Charging")) {
         return trText("Charging", "Şarj Oluyor");
@@ -267,9 +280,8 @@ void PerformanceTab::setupUi() {
             this, &PerformanceTab::onCustomizeSpecsClicked);
     connect(m_thermalTable, &QTableWidget::itemChanged,
             this, &PerformanceTab::onThermalItemChanged);
-    connect(m_probeGpuCheck, &QCheckBox::toggled, this, [this](bool on) {
+    connect(m_probeGpuCheck, &QCheckBox::toggled, this, [](bool on) {
         AppSettings::instance().setProbeSleepingGpus(on);
-        emit probeSleepingGpusToggled(on);
     });
 }
 
@@ -1097,7 +1109,7 @@ void PerformanceTab::refreshCenterAndSpecs() {
                     .arg(trText("Speed", "Devir"))
                     .arg(f.rpm)
                     .arg(fmt::formatPercent(f.pwmPercent, 0),
-                         f.pwmControlMode,
+                         formatPwmControlMode(f.pwmEnableMode),
                          trText("Paired Temp", "Eşleşen Sıcaklık"),
                          fmt::formatTemp(f.pairedTempC)));
 
@@ -1539,7 +1551,7 @@ void PerformanceTab::updateSpecsForEntry(const DeviceEntry& entry) {
                 {trText("Observed Min / Max", "Gözlenen Min / Maks"),
                  QStringLiteral("%1 / %2 RPM").arg(f.minObservedRpm).arg(f.maxObservedRpm)},
                 {trText("PWM Duty Cycle", "PWM Görev Döngüsü"), fmt::formatPercent(f.pwmPercent, 0)},
-                {trText("Control Mode", "Kontrol Modu"), f.pwmControlMode},
+                {trText("Control Mode", "Kontrol Modu"), formatPwmControlMode(f.pwmEnableMode)},
                 {trText("Paired Sensor", "Eşleşen Sensör"),
                  f.pairedTempLabel.isEmpty() ? QStringLiteral("—") : f.pairedTempLabel},
                 {trText("Paired Temp", "Eşleşen Sıcaklık"), fmt::formatTemp(f.pairedTempC)},

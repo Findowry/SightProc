@@ -15,7 +15,9 @@ namespace sysmon {
  */
 class CpuCollector {
 public:
-    CpuCollector();
+    CpuCollector() = default;
+
+    void initStaticMetadata();
 
     [[nodiscard]] CpuTelemetry collect(double elapsedSec,
                                        double packageTempC,
@@ -43,8 +45,6 @@ private:
         }
     };
 
-    void initStaticMetadata();
-
     QString m_modelName;
     QString m_vendor;
     QString m_architecture;
@@ -64,6 +64,7 @@ private:
     QString m_microcode;
     double m_bogoMips{0.0};
 
+    bool m_metadataInitialized{false};
     bool m_hasPrev{false};
     CpuJiffies m_prevTotal{};
     std::unordered_map<int, CpuJiffies> m_prevPerCore;

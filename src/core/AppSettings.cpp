@@ -1,10 +1,12 @@
 #include "core/AppSettings.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QPalette>
 #include <QSettings>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -50,20 +52,6 @@ QStringList defaultIndicatorsFor(AppSettings::HardwareCategory cat) {
     return {};
 }
 
-void saveSetting(const QString& key, const QVariant& value) {
-    QDir().mkpath(AppSettings::configDirPath());
-    QSettings s(AppSettings::configFilePath(), QSettings::IniFormat);
-    s.setValue(key, value);
-    s.sync();
-}
-
-void removeSetting(const QString& key) {
-    QDir().mkpath(AppSettings::configDirPath());
-    QSettings s(AppSettings::configFilePath(), QSettings::IniFormat);
-    s.remove(key);
-    s.sync();
-}
-
 } // namespace
 
 QString AppSettings::configDirPath() {
@@ -86,6 +74,57 @@ AppSettings& AppSettings::instance() {
 AppSettings::AppSettings(QObject* parent)
     : QObject(parent) {
     load();
+}
+
+AppSettings::~AppSettings() {
+    flushPendingSaves();
+}
+
+void AppSettings::writeImmediate(const QString& key, const QVariant& value) {
+    m_pendingWrites.remove(key);
+    QDir().mkpath(configDirPath());
+    QSettings s(configFilePath(), QSettings::IniFormat);
+    s.setValue(key, value);
+    s.sync();
+}
+
+void AppSettings::removeImmediate(const QString& key) {
+    m_pendingWrites.remove(key);
+    QDir().mkpath(configDirPath());
+    QSettings s(configFilePath(), QSettings::IniFormat);
+    s.remove(key);
+    s.sync();
+}
+
+void AppSettings::scheduleSave(const QString& key, const QVariant& value) {
+    m_pendingWrites.insert(key, value);
+    if (!QCoreApplication::instance()) {
+        flushPendingSaves();
+        return;
+    }
+    if (!m_saveTimer) {
+        m_saveTimer = new QTimer(this);
+        m_saveTimer->setSingleShot(true);
+        m_saveTimer->setInterval(250);
+        connect(m_saveTimer, &QTimer::timeout, this, &AppSettings::flushPendingSaves);
+    }
+    m_saveTimer->start();
+}
+
+void AppSettings::flushPendingSaves() {
+    if (m_saveTimer) {
+        m_saveTimer->stop();
+    }
+    if (m_pendingWrites.isEmpty()) {
+        return;
+    }
+    QDir().mkpath(configDirPath());
+    QSettings s(configFilePath(), QSettings::IniFormat);
+    for (auto it = m_pendingWrites.cbegin(); it != m_pendingWrites.cend(); ++it) {
+        s.setValue(it.key(), it.value());
+    }
+    s.sync();
+    m_pendingWrites.clear();
 }
 
 void AppSettings::load() {
@@ -195,7 +234,7 @@ void AppSettings::setLanguage(Language lang) {
     }
     m_language = lang;
     setCurrentLanguage(lang);
-    saveSetting(QStringLiteral("app/language"), static_cast<int>(lang));
+    writeImmediate(QStringLiteral("app/language"), static_cast<int>(lang));
     emit languageChanged();
 }
 
@@ -205,7 +244,7 @@ void AppSettings::setRefreshIntervalMs(int ms) {
         return;
     }
     m_refreshIntervalMs = clamped;
-    saveSetting(QStringLiteral("app/refreshMs"), clamped);
+    writeImmediate(QStringLiteral("app/refreshMs"), clamped);
     emit refreshIntervalChanged(clamped);
 }
 
@@ -214,17 +253,22 @@ void AppSettings::setProbeSleepingGpus(bool enable) {
         return;
     }
     m_probeSleepingGpus = enable;
-    saveSetting(QStringLiteral("app/probeSleepingGpus"), enable);
+    writeImmediate(QStringLiteral("app/probeSleepingGpus"), enable);
     emit probeSleepingGpusChanged(enable);
 }
 
-void AppSettings::setTableOpacityPercent(int percent) {
+void AppSettings::setTableOpacityPercent(int percent, bool persistImmediately) {
     const int clamped = std::clamp(percent, 0, 100);
     if (m_tableOpacityPercent == clamped) {
         return;
     }
     m_tableOpacityPercent = clamped;
-    saveSetting(QStringLiteral("appearance/tableOpacity"), clamped);
+    const QString key = QStringLiteral("appearance/tableOpacity");
+    if (persistImmediately) {
+        writeImmediate(key, clamped);
+    } else {
+        scheduleSave(key, clamped);
+    }
     emit tableOpacityChanged(clamped);
 }
 
@@ -248,7 +292,7 @@ int AppSettings::tabScalePercent(int tabIndex) const noexcept {
     return m_tabScales[tabIndex];
 }
 
-void AppSettings::setTabScalePercent(int tabIndex, int percent) {
+void AppSettings::setTabScalePercent(int tabIndex, int percent, bool persistImmediately) {
     if (tabIndex < 0 || tabIndex >= 4) {
         return;
     }
@@ -257,12 +301,17 @@ void AppSettings::setTabScalePercent(int tabIndex, int percent) {
         return;
     }
     m_tabScales[tabIndex] = clamped;
-    saveSetting(QStringLiteral("appearance/tabScale_%1").arg(tabIndex), clamped);
+    const QString key = QStringLiteral("appearance/tabScale_%1").arg(tabIndex);
+    if (persistImmediately) {
+        writeImmediate(key, clamped);
+    } else {
+        scheduleSave(key, clamped);
+    }
     emit tabScaleChanged(tabIndex, clamped);
 }
 
 void AppSettings::resetTabScale(int tabIndex) {
-    setTabScalePercent(tabIndex, defaultTabScalePercent(tabIndex));
+    setTabScalePercent(tabIndex, defaultTabScalePercent(tabIndex), true);
 }
 
 QColor AppSettings::defaultPresetColor(HardwareCategory cat, ColorPreset preset) const {
@@ -289,11 +338,11 @@ QColor AppSettings::defaultPresetColor(HardwareCategory cat, ColorPreset preset)
 
 void AppSettings::applyColorPreset(ColorPreset preset) {
     m_colorPreset = preset;
-    saveSetting(QStringLiteral("charts/colorPreset"), static_cast<int>(preset));
+    writeImmediate(QStringLiteral("charts/colorPreset"), static_cast<int>(preset));
     for (int i = 0; i < kCatCount; ++i) {
         QColor emptyCol;
         m_customColors[i] = emptyCol;
-        removeSetting(QStringLiteral("charts/color_%1").arg(categoryKey(static_cast<HardwareCategory>(i))));
+        removeImmediate(QStringLiteral("charts/color_%1").arg(categoryKey(static_cast<HardwareCategory>(i))));
     }
     emit chartAppearanceChanged();
 }
@@ -312,27 +361,37 @@ void AppSettings::setCategoryColor(HardwareCategory cat, const QColor& color) {
         return;
     }
     m_customColors[idx] = color;
-    saveSetting(QStringLiteral("charts/color_%1").arg(categoryKey(cat)), color.name(QColor::HexRgb));
+    writeImmediate(QStringLiteral("charts/color_%1").arg(categoryKey(cat)), color.name(QColor::HexRgb));
     emit chartAppearanceChanged();
 }
 
-void AppSettings::setChartLineWidth(double width) {
+void AppSettings::setChartLineWidth(double width, bool persistImmediately) {
     const double clamped = std::clamp(width, 1.5, 3.0);
     if (qFuzzyCompare(m_chartLineWidth, clamped)) {
         return;
     }
     m_chartLineWidth = clamped;
-    saveSetting(QStringLiteral("charts/lineWidth"), clamped);
+    const QString key = QStringLiteral("charts/lineWidth");
+    if (persistImmediately) {
+        writeImmediate(key, clamped);
+    } else {
+        scheduleSave(key, clamped);
+    }
     emit chartAppearanceChanged();
 }
 
-void AppSettings::setChartFillOpacityPercent(int percent) {
+void AppSettings::setChartFillOpacityPercent(int percent, bool persistImmediately) {
     const int clamped = std::clamp(percent, 10, 60);
     if (m_chartFillOpacityPercent == clamped) {
         return;
     }
     m_chartFillOpacityPercent = clamped;
-    saveSetting(QStringLiteral("charts/fillOpacity"), clamped);
+    const QString key = QStringLiteral("charts/fillOpacity");
+    if (persistImmediately) {
+        writeImmediate(key, clamped);
+    } else {
+        scheduleSave(key, clamped);
+    }
     emit chartAppearanceChanged();
 }
 
@@ -341,7 +400,7 @@ void AppSettings::setChartShowGrid(bool show) {
         return;
     }
     m_chartShowGrid = show;
-    saveSetting(QStringLiteral("charts/showGrid"), show);
+    writeImmediate(QStringLiteral("charts/showGrid"), show);
     emit chartAppearanceChanged();
 }
 
@@ -350,7 +409,7 @@ void AppSettings::setChartSmoothScroll(bool enabled) {
         return;
     }
     m_chartSmoothScroll = enabled;
-    saveSetting(QStringLiteral("charts/smoothScroll"), enabled);
+    writeImmediate(QStringLiteral("charts/smoothScroll"), enabled);
     emit chartAppearanceChanged();
 }
 
@@ -359,7 +418,7 @@ void AppSettings::setChartShowHoverValue(bool show) {
         return;
     }
     m_chartShowHoverValue = show;
-    saveSetting(QStringLiteral("charts/showHoverValue"), show);
+    writeImmediate(QStringLiteral("charts/showHoverValue"), show);
     emit chartAppearanceChanged();
 }
 
@@ -368,7 +427,7 @@ void AppSettings::setProcessTreeMode(bool enabled) {
         return;
     }
     m_processTreeMode = enabled;
-    saveSetting(QStringLiteral("processes/treeMode"), enabled);
+    writeImmediate(QStringLiteral("processes/treeMode"), enabled);
     emit processPrefsChanged();
 }
 
@@ -377,7 +436,7 @@ void AppSettings::setShowProcessIcons(bool enabled) {
         return;
     }
     m_showProcessIcons = enabled;
-    saveSetting(QStringLiteral("processes/showIcons"), enabled);
+    writeImmediate(QStringLiteral("processes/showIcons"), enabled);
     emit processPrefsChanged();
 }
 
@@ -386,7 +445,7 @@ void AppSettings::setConfirmSigkill(bool enabled) {
         return;
     }
     m_confirmSigkill = enabled;
-    saveSetting(QStringLiteral("processes/confirmSigkill"), enabled);
+    writeImmediate(QStringLiteral("processes/confirmSigkill"), enabled);
     emit processPrefsChanged();
 }
 
@@ -404,7 +463,7 @@ void AppSettings::setEnabledIndicators(HardwareCategory cat, const QStringList& 
         return;
     }
     m_indicators[idx] = ids;
-    saveSetting(QStringLiteral("performance/indicators_%1").arg(categoryKey(cat)), ids);
+    writeImmediate(QStringLiteral("performance/indicators_%1").arg(categoryKey(cat)), ids);
     emit performanceExtrasChanged();
 }
 
@@ -422,7 +481,7 @@ void AppSettings::setEnabledExtraSpecs(HardwareCategory cat, const QStringList& 
         return;
     }
     m_extraSpecs[idx] = ids;
-    saveSetting(QStringLiteral("performance/specs_%1").arg(categoryKey(cat)), ids);
+    writeImmediate(QStringLiteral("performance/specs_%1").arg(categoryKey(cat)), ids);
     emit performanceExtrasChanged();
 }
 
@@ -431,7 +490,7 @@ void AppSettings::setSelectedThermalSensors(const QStringList& ids) {
         return;
     }
     m_selectedThermalSensors = ids;
-    saveSetting(QStringLiteral("performance/selectedThermals"), ids);
+    writeImmediate(QStringLiteral("performance/selectedThermals"), ids);
     emit selectedThermalSensorsChanged();
 }
 
@@ -442,7 +501,7 @@ void AppSettings::setCpuViewMode(CpuViewMode mode) {
         return;
     }
     m_cpuViewMode = clamped;
-    saveSetting(QStringLiteral("performance/cpuViewMode"), clampedInt);
+    writeImmediate(QStringLiteral("performance/cpuViewMode"), clampedInt);
     emit cpuViewModeChanged(m_cpuViewMode);
 }
 
@@ -451,8 +510,8 @@ void AppSettings::setPerformanceSplitterState(const QByteArray& state) {
         return;
     }
     m_performanceSplitterState = state;
-    saveSetting(QStringLiteral("performance/splitterState"),
-                QString::fromLatin1(state.toBase64()));
+    writeImmediate(QStringLiteral("performance/splitterState"),
+                   QString::fromLatin1(state.toBase64()));
 }
 
 QString AppSettings::categoryKey(HardwareCategory cat) {

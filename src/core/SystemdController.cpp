@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -241,14 +242,21 @@ void SystemdController::performAction(ServiceScope scope,
         return;
     }
 
+    const QString program = (scope == ServiceScope::User)
+        ? QStringLiteral("systemctl")
+        : QStringLiteral("pkexec");
     auto* proc = new QProcess(this);
     proc->setProcessEnvironment(cLocaleEnv());
     m_actionProcs.push_back(proc);
 
+    QPointer<QProcess> p(proc);
     connect(proc, &QProcess::finished,
-            this, [this, proc, scope, unitName, action](int exitCode, QProcess::ExitStatus status) {
-                const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+            this, [this, p, scope, unitName, action](int exitCode, QProcess::ExitStatus status) {
+                if (!p) {
+                    return;
+                }
+                const QString err = QString::fromUtf8(p->readAllStandardError()).trimmed();
+                const QString out = QString::fromUtf8(p->readAllStandardOutput()).trimmed();
                 const bool ok = (status == QProcess::NormalExit && exitCode == 0);
 
                 if (ok) {
@@ -271,16 +279,34 @@ void SystemdController::performAction(ServiceScope scope,
                                   .arg(exitCode)
                             : detail);
                 }
-                m_actionProcs.removeAll(proc);
-                proc->deleteLater();
+                m_actionProcs.removeAll(p);
+                p->deleteLater();
+            });
+
+    connect(proc, &QProcess::errorOccurred,
+            this, [this, p, program](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) {
+                    return;
+                }
+                QString detail = p ? p->errorString().trimmed() : QString();
+                if (detail.isEmpty()) {
+                    detail = trText("Command not found or not executable.",
+                                    "Komut bulunamadı veya çalıştırılamıyor.");
+                }
+                emit actionFinished(
+                    false,
+                    trText("Failed to start %1: %2", "%1 başlatılamadı: %2")
+                        .arg(program, detail));
+                if (p) {
+                    m_actionProcs.removeAll(p);
+                    p->deleteLater();
+                }
             });
 
     if (scope == ServiceScope::User) {
-        proc->start(QStringLiteral("systemctl"),
-                    {QStringLiteral("--user"), action, unitName});
+        proc->start(program, {QStringLiteral("--user"), action, unitName});
     } else {
-        proc->start(QStringLiteral("pkexec"),
-                    {QStringLiteral("systemctl"), action, unitName});
+        proc->start(program, {QStringLiteral("systemctl"), action, unitName});
     }
 }
 
@@ -342,20 +368,62 @@ void SystemdController::fetchLogs(ServiceScope scope,
                 }
             });
 
+    connect(m_logProc, &QProcess::errorOccurred,
+            this, [this, proc = m_logProc](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart || !proc) {
+                    return;
+                }
+                QString detail = proc->errorString().trimmed();
+                if (detail.isEmpty()) {
+                    detail = trText("Command not found or not executable.",
+                                    "Komut bulunamadı veya çalıştırılamıyor.");
+                }
+                emit logsAppended(
+                    trText("Failed to start journalctl: %1\n",
+                           "journalctl başlatılamadı: %1\n")
+                        .arg(detail));
+                if (m_logProc == proc) {
+                    m_logProc = nullptr;
+                }
+                proc->deleteLater();
+            });
+
     m_logProc->start(QStringLiteral("journalctl"), args);
 }
 
 void SystemdController::stopLogs() {
-    if (m_logProc) {
-        m_logProc->disconnect();
-        m_logProc->terminate();
-        if (!m_logProc->waitForFinished(200)) {
-            m_logProc->kill();
-            m_logProc->waitForFinished(200);
-        }
-        m_logProc->deleteLater();
-        m_logProc = nullptr;
+    if (!m_logProc) {
+        return;
     }
+    QPointer<QProcess> oldProc = m_logProc;
+    m_logProc = nullptr;
+
+    oldProc->disconnect();
+    if (oldProc->state() == QProcess::NotRunning) {
+        oldProc->deleteLater();
+        return;
+    }
+
+    m_stoppingProcs.erase(
+        std::remove_if(m_stoppingProcs.begin(), m_stoppingProcs.end(),
+                       [](const QPointer<QProcess>& p) { return p.isNull(); }),
+        m_stoppingProcs.end());
+    m_stoppingProcs.push_back(oldProc);
+
+    connect(oldProc, &QProcess::finished, oldProc, &QObject::deleteLater);
+    connect(oldProc, &QProcess::errorOccurred, oldProc,
+            [oldProc](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart && oldProc) {
+                    oldProc->deleteLater();
+                }
+            });
+
+    oldProc->terminate();
+    QTimer::singleShot(300, oldProc, [oldProc]() {
+        if (oldProc && oldProc->state() != QProcess::NotRunning) {
+            oldProc->kill();
+        }
+    });
 }
 
 void SystemdController::stopAll() {
@@ -373,7 +441,26 @@ void SystemdController::stopAll() {
         m_unitFilesProc->deleteLater();
         m_unitFilesProc = nullptr;
     }
-    stopLogs();
+    if (m_logProc) {
+        m_logProc->disconnect();
+        if (m_logProc->state() != QProcess::NotRunning) {
+            m_logProc->kill();
+            m_logProc->waitForFinished(100);
+        }
+        m_logProc->deleteLater();
+        m_logProc = nullptr;
+    }
+    for (const QPointer<QProcess>& p : m_stoppingProcs) {
+        if (p) {
+            p->disconnect();
+            if (p->state() != QProcess::NotRunning) {
+                p->kill();
+                p->waitForFinished(100);
+            }
+            p->deleteLater();
+        }
+    }
+    m_stoppingProcs.clear();
     for (const QPointer<QProcess>& p : m_actionProcs) {
         if (p) {
             p->disconnect();

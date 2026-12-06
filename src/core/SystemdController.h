@@ -66,6 +66,7 @@ private:
     QPointer<QProcess> m_unitsProc;
     QPointer<QProcess> m_unitFilesProc;
     QPointer<QProcess> m_logProc;
+    QVector<QPointer<QProcess>> m_stoppingProcs;
     QVector<QPointer<QProcess>> m_actionProcs;
 };
 

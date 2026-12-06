@@ -23,6 +23,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollBar>
@@ -339,6 +340,19 @@ void ProcessesTab::collapseAll() {
     m_treeView->collapseAll();
 }
 
+void ProcessesTab::clearIconCache() {
+    if (m_model) {
+        m_model->clearIconCache();
+    }
+}
+
+void ProcessesTab::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::StyleChange || event->type() == QEvent::ThemeChange) {
+        clearIconCache();
+    }
+    QWidget::changeEvent(event);
+}
+
 bool ProcessesTab::eventFilter(QObject* watched, QEvent* event) {
     if (watched == m_treeView->header()->viewport()) {
         if (event->type() == QEvent::MouseButtonPress) {
@@ -371,11 +385,14 @@ void ProcessesTab::onProcessSnapshot(const ProcessSnapshot& snapshot) {
     updateCountLabel();
 
     if (m_detailsDialog) {
-        const QModelIndex idx = m_model->indexForPid(
-            selectedProcess() ? selectedProcess()->pid : -1);
+        const QModelIndex idx = m_model->indexForPid(m_detailsDialog->pid());
         if (idx.isValid()) {
             if (const ProcessInfo* p = m_model->processForIndex(idx)) {
-                m_detailsDialog->updateLiveInfo(*p);
+                if (m_detailsDialog->startTimeTicks() == 0 ||
+                    p->startTimeTicks == 0 ||
+                    p->startTimeTicks == m_detailsDialog->startTimeTicks()) {
+                    m_detailsDialog->updateLiveInfo(*p);
+                }
             }
         }
     }
@@ -795,9 +812,13 @@ void ProcessesTab::setProcessNice(int pid,
 
 void ProcessesTab::runPkexecAction(const QStringList& args, const QString& actionTitle) {
     auto* proc = new QProcess(this);
+    QPointer<QProcess> p(proc);
     connect(proc, &QProcess::finished,
-            this, [this, proc, actionTitle](int exitCode, QProcess::ExitStatus status) {
-                const QString errOut = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+            this, [this, p, actionTitle](int exitCode, QProcess::ExitStatus status) {
+                if (!p) {
+                    return;
+                }
+                const QString errOut = QString::fromUtf8(p->readAllStandardError()).trimmed();
                 if ((status != QProcess::NormalExit || exitCode != 0) && exitCode != 126 && exitCode != 127) {
                     QMessageBox::warning(
                         this,
@@ -808,7 +829,26 @@ void ProcessesTab::runPkexecAction(const QStringList& args, const QString& actio
                                   .arg(exitCode)
                             : errOut);
                 }
-                proc->deleteLater();
+                p->deleteLater();
+            });
+    connect(proc, &QProcess::errorOccurred,
+            this, [this, p, actionTitle](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) {
+                    return;
+                }
+                QString detail = p ? p->errorString().trimmed() : QString();
+                if (detail.isEmpty()) {
+                    detail = trText("Command not found or not executable.",
+                                    "Komut bulunamadı veya çalıştırılamıyor.");
+                }
+                QMessageBox::warning(
+                    this,
+                    actionTitle,
+                    trText("Failed to start pkexec: %1", "pkexec başlatılamadı: %1")
+                        .arg(detail));
+                if (p) {
+                    p->deleteLater();
+                }
             });
     proc->start(QStringLiteral("pkexec"), args);
 }

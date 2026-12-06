@@ -24,7 +24,6 @@ public:
     explicit ScaledRowDelegate(int baseRowHeight = 28, QObject* parent = nullptr);
 
     void setScalePercent(int percent);
-    void setBaseRowHeight(int basePx);
 
     [[nodiscard]] QSize sizeHint(const QStyleOptionViewItem& option,
                                  const QModelIndex& index) const override;

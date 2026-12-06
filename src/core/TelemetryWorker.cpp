@@ -32,6 +32,7 @@ void TelemetryWorker::start() {
     m_timer->setTimerType(Qt::PreciseTimer);
     connect(m_timer, &QTimer::timeout, this, &TelemetryWorker::onTimerTick);
 
+    m_cpuCollector.initStaticMetadata();
     collectAndEmit();
 
     if (!m_paused && !m_stopped) {

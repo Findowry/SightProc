@@ -18,6 +18,7 @@ class ProcessCollector {
 public:
     explicit ProcessCollector(NvmlBridge& nvml);
 
+    void initialize();
     [[nodiscard]] ProcessSnapshot collect(double elapsedSec, bool probeSleepingGpus);
     [[nodiscard]] int desktopEntryCount() const noexcept { return m_desktopIndex.entryCount(); }
 
@@ -43,6 +44,13 @@ private:
         std::uint64_t writeBytes{0};
     };
 
+    struct CachedStaticInfo {
+        std::uint32_t uid{0};
+        QString user;
+        QString exePath;
+        QString rawComm;
+    };
+
     [[nodiscard]] QString resolveUsername(std::uint32_t uid);
     [[nodiscard]] QVector<ApplicationInfo> buildApplications(
         const QVector<ProcessInfo>& processes) const;
@@ -58,6 +66,7 @@ private:
     std::uint64_t m_prevSysTotalTicks{0};
 
     std::unordered_map<std::uint32_t, QString> m_uidCache;
+    std::unordered_map<ProcKey, CachedStaticInfo, ProcKeyHash> m_staticCache;
     std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> m_prevCpuTicks;
     std::unordered_map<ProcKey, PrevIo, ProcKeyHash> m_prevIoBytes;
     std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> m_prevDrmNs;

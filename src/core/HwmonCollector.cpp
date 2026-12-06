@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -38,21 +40,14 @@ bool extractSensorIndex(const std::string& filename,
     if (!isAllDigits(numPart)) {
         return false;
     }
-    outIndex = std::stoi(std::string(numPart));
-    return true;
-}
-
-QString pwmModeString(std::uint64_t mode) {
-    switch (mode) {
-    case 0:
-        return QStringLiteral("Tam Hız");
-    case 1:
-        return QStringLiteral("Manuel");
-    case 2:
-        return QStringLiteral("Otomatik");
-    default:
-        return QString::number(mode);
+    int parsed = 0;
+    const auto [ptr, ec] = std::from_chars(
+        numPart.data(), numPart.data() + numPart.size(), parsed);
+    if (ec != std::errc{} || ptr != numPart.data() + numPart.size() || parsed < 0) {
+        return false;
     }
+    outIndex = parsed;
+    return true;
 }
 
 } // namespace
@@ -132,10 +127,6 @@ HwmonReadings HwmonCollector::collect() {
                 ? QString::fromStdString(*labelOpt)
                 : QStringLiteral("temp%1").arg(idx);
 
-            if (const auto maxOpt = sysfs::readInt64(
-                    dir / ("temp" + std::to_string(idx) + "_max"))) {
-                sensor.maxTempC = static_cast<double>(*maxOpt) / 1000.0;
-            }
             if (const auto critOpt = sysfs::readInt64(
                     dir / ("temp" + std::to_string(idx) + "_crit"))) {
                 sensor.critTempC = static_cast<double>(*critOpt) / 1000.0;
@@ -180,9 +171,7 @@ HwmonReadings HwmonCollector::collect() {
             }
             if (const auto modeOpt = sysfs::readUint64(
                     dir / ("pwm" + std::to_string(idx) + "_enable"))) {
-                fan.pwmControlMode = pwmModeString(*modeOpt);
-            } else {
-                fan.pwmControlMode = QStringLiteral("—");
+                fan.pwmEnableMode = static_cast<int>(*modeOpt);
             }
 
             pendingFans.push_back(PendingFan{dirKey, fan});

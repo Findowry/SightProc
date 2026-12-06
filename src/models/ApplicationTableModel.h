@@ -40,6 +40,7 @@ public:
 
     void updateApplications(const QVector<ApplicationInfo>& incoming);
     void retranslate();
+    void clearIconCache();
     [[nodiscard]] const ApplicationInfo* applicationAt(int row) const;
 
 private:
