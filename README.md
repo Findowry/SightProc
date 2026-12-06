@@ -1,6 +1,6 @@
 
 
-<!-- trunk-ignore(markdownlint/MD041): First line should be heading -->
+
 <div align="center">
   <h1>
   <img alt="sightproc" src="https://raw.githubusercontent.com/Findowry/SightProc/main/data/icons/sightproc.svg" width="150">
@@ -8,7 +8,6 @@
   SightProc
   <br>
   </h1>
-
 
 **`Your sight into /proc.`**
 
@@ -113,6 +112,10 @@ An Arch Linux package definition is provided at [`packaging/PKGBUILD`](packaging
 ```bash
 cd packaging
 makepkg -si
+```
+If this doesn't work, try this after entering the packaging directory:
+```bash
+BUILDDIR=/tmp/sightproc-build makepkg -si
 ```
 
 ### Build from Source (CMake + Ninja)
