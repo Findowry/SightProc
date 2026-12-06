@@ -1,8 +1,23 @@
-# SightProc
+
+
+<!-- trunk-ignore(markdownlint/MD041): First line should be heading -->
+<div align="center">
+  <h1>
+  <img alt="sightproc" src="https://raw.githubusercontent.com/Findowry/SightProc/main/data/icons/sightproc.svg" width="150">
+  <br>
+  SightProc
+  <br>
+  </h1>
+
 
 **`Your sight into /proc.`**
 
 A native GNU/Linux system monitor and process manager built with C++20 and Qt6 Widgets.
+
+</h2>
+</div>
+
+<br/>
 
 ## Screenshots
 ![Performance tab with Breeze Light](docs/screenshots/performance.png)
