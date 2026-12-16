@@ -2,6 +2,8 @@
 
 #include "models/ProcessTreeModel.h"
 
+#include <QtGlobal>
+
 namespace sysmon {
 
 ProcessFilterProxyModel::ProcessFilterProxyModel(QObject* parent)
@@ -21,18 +23,28 @@ void ProcessFilterProxyModel::setSearchText(const QString& text) {
     if (m_searchText == trimmed) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_searchText = trimmed;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_searchText = trimmed;
+    invalidateRowsFilter();
+#endif
 }
 
 void ProcessFilterProxyModel::setQuickFilter(QuickFilter filter) {
     if (m_quickFilter == filter) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_quickFilter = filter;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_quickFilter = filter;
+    invalidateRowsFilter();
+#endif
 }
 
 void ProcessFilterProxyModel::setCurrentUserUid(std::uint32_t uid) {
@@ -40,29 +52,46 @@ void ProcessFilterProxyModel::setCurrentUserUid(std::uint32_t uid) {
         return;
     }
     if (m_quickFilter == QuickFilter::CurrentUser) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
         beginFilterChange();
         m_currentUserUid = uid;
         endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+        m_currentUserUid = uid;
+        invalidateRowsFilter();
+#endif
     } else {
         m_currentUserUid = uid;
     }
 }
 
 void ProcessFilterProxyModel::setPidFilter(const QSet<int>& pids) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_pidFilterActive = true;
     m_allowedPids = pids;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_pidFilterActive = true;
+    m_allowedPids = pids;
+    invalidateRowsFilter();
+#endif
 }
 
 void ProcessFilterProxyModel::clearPidFilter() {
     if (!m_pidFilterActive) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_pidFilterActive = false;
     m_allowedPids.clear();
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_pidFilterActive = false;
+    m_allowedPids.clear();
+    invalidateRowsFilter();
+#endif
 }
 
 bool ProcessFilterProxyModel::hasActiveFilter() const noexcept {

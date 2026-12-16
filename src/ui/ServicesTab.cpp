@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QTableView>
 #include <QTextCursor>
@@ -144,6 +145,7 @@ void ServicesTab::setupUi() {
 
     m_logView = new QPlainTextEdit(logPanel);
     m_logView->setReadOnly(true);
+    m_logView->setMaximumBlockCount(10000);
     m_logView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     logLayout->addWidget(m_logView, 1);
 
@@ -342,9 +344,22 @@ void ServicesTab::onLogsReplaced(const QString& text) {
 }
 
 void ServicesTab::onLogsAppended(const QString& chunk) {
-    m_logView->moveCursor(QTextCursor::End);
-    m_logView->insertPlainText(chunk);
-    m_logView->moveCursor(QTextCursor::End);
+    QScrollBar* vbar = m_logView->verticalScrollBar();
+    const int prevScroll = vbar ? vbar->value() : 0;
+    const bool hasSelection = m_logView->textCursor().hasSelection();
+    const bool wasAtBottom = !vbar || (vbar->value() >= vbar->maximum() - 4);
+
+    QTextCursor endCursor(m_logView->document());
+    endCursor.movePosition(QTextCursor::End);
+    endCursor.insertText(chunk);
+
+    if (vbar) {
+        if (wasAtBottom && !hasSelection) {
+            vbar->setValue(vbar->maximum());
+        } else {
+            vbar->setValue(std::min(prevScroll, vbar->maximum()));
+        }
+    }
 }
 
 void ServicesTab::onContextMenuRequested(const QPoint& pos) {

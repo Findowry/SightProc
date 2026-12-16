@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <system_error>
 #include <vector>
 
@@ -73,13 +75,15 @@ void collectRunningProcMemory(void* dev,
     }
 }
 
-bool hasAwakeNvidiaCard(bool probeSleepingGpus) {
+std::vector<std::string> listAwakeNvidiaPciSlots(bool probeSleepingGpus,
+                                                 std::size_t& outTotalNvidiaCards) {
+    outTotalNvidiaCards = 0;
+    std::vector<std::string> awakeSlots;
     std::error_code ec;
     const std::filesystem::path drmRoot("/sys/class/drm");
     if (!std::filesystem::exists(drmRoot, ec)) {
-        return false;
+        return awakeSlots;
     }
-    bool foundNvidia = false;
     std::error_code iterEc;
     std::filesystem::directory_iterator it(drmRoot, iterEc);
     const std::filesystem::directory_iterator end;
@@ -95,16 +99,37 @@ bool hasAwakeNvidiaCard(bool probeSleepingGpus) {
         if (entryEc || drvLink.filename().string() != "nvidia") {
             continue;
         }
-        foundNvidia = true;
-        if (probeSleepingGpus) {
-            return true;
+        ++outTotalNvidiaCards;
+        if (!probeSleepingGpus) {
+            const auto ps = sysfs::readFirstLine(entry.path() / "device/power_state");
+            if (ps && *ps == "D3cold") {
+                continue;
+            }
         }
-        const auto ps = sysfs::readFirstLine(entry.path() / "device/power_state");
-        if (!ps || *ps != "D3cold") {
-            return true;
+        std::string slot;
+        {
+            std::ifstream uevent(entry.path() / "device/uevent");
+            std::string line;
+            while (std::getline(uevent, line)) {
+                if (line.starts_with("PCI_SLOT_NAME=")) {
+                    slot = sysfs::trim(line.substr(14));
+                    break;
+                }
+            }
+        }
+        if (slot.empty()) {
+            entryEc.clear();
+            const std::filesystem::path devLink =
+                std::filesystem::read_symlink(entry.path() / "device", entryEc);
+            if (!entryEc && !devLink.empty()) {
+                slot = devLink.filename().string();
+            }
+        }
+        if (!slot.empty()) {
+            awakeSlots.push_back(std::move(slot));
         }
     }
-    return foundNvidia && probeSleepingGpus;
+    return awakeSlots;
 }
 
 } // namespace
@@ -300,25 +325,18 @@ bool NvmlBridge::queryDeviceByPciBusId(const QString& pciSlot, NvmlDeviceStats& 
 std::unordered_map<std::uint32_t, NvmlProcessMetrics>
 NvmlBridge::queryAllProcessMetrics(bool probeSleepingGpus) {
     std::unordered_map<std::uint32_t, NvmlProcessMetrics> out;
-    if (!hasAwakeNvidiaCard(probeSleepingGpus)) {
+    std::size_t totalNvidiaCards = 0;
+    const std::vector<std::string> awakeSlots =
+        listAwakeNvidiaPciSlots(probeSleepingGpus, totalNvidiaCards);
+    if (awakeSlots.empty()) {
         return out;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!ensureInitializedLocked() || !m_getCount || !m_getHandleByIndex) {
+    if (!ensureInitializedLocked()) {
         return out;
     }
 
-    unsigned int count = 0;
-    if (m_getCount(&count) != kNvmlSuccess || count == 0) {
-        return out;
-    }
-
-    for (unsigned int devIdx = 0; devIdx < count; ++devIdx) {
-        NvmlDevice dev = nullptr;
-        if (m_getHandleByIndex(devIdx, &dev) != kNvmlSuccess || !dev) {
-            continue;
-        }
-
+    auto queryDeviceMetrics = [&](NvmlDevice dev, const std::string& tsKey) {
         std::unordered_map<std::uint32_t, std::uint64_t> procMem;
         if (m_getComputeProcsV2) {
             collectRunningProcMemory<NvmlProcessInfoV2>(dev, m_getComputeProcsV2, procMem);
@@ -340,7 +358,7 @@ NvmlBridge::queryAllProcessMetrics(bool probeSleepingGpus) {
         if (m_getProcessUtilization) {
             unsigned int sampleCount = 64;
             std::vector<NvmlProcessUtilizationSample> samples(sampleCount);
-            const unsigned long long lastTs = m_lastUtilTsUs[devIdx];
+            const unsigned long long lastTs = m_lastUtilTsUs[tsKey];
             int ret = m_getProcessUtilization(dev, samples.data(), &sampleCount, lastTs);
             if (ret == kNvmlErrorInsufficientSize && sampleCount > 0 && sampleCount <= 4096) {
                 const unsigned int allocCount = std::min<unsigned int>(sampleCount + 16U, 4096U);
@@ -363,7 +381,33 @@ NvmlBridge::queryAllProcessMetrics(bool probeSleepingGpus) {
                     entry.smUtilPercent = std::max(
                         entry.smUtilPercent, static_cast<double>(s.smUtil));
                 }
-                m_lastUtilTsUs[devIdx] = maxTs;
+                m_lastUtilTsUs[tsKey] = maxTs;
+            }
+        }
+    };
+
+    if (m_getHandleByPciBusId) {
+        // Çoklu NVIDIA sistemlerde yalnızca uyanık (veya yoklama açık) kartları PCI slotuyla sorgula;
+        // D3cold uyuyan başka bir NVIDIA kartını kesinlikle uyandırma.
+        for (const std::string& slot : awakeSlots) {
+            NvmlDevice dev = nullptr;
+            if (m_getHandleByPciBusId(slot.c_str(), &dev) == kNvmlSuccess && dev) {
+                queryDeviceMetrics(dev, slot);
+            }
+        }
+        return out;
+    }
+
+    // Yalnızca PCI bus ID sembolü yoksa ve uykuda NVIDIA kartı bulunmuyorsa indeksle sorgula
+    if ((probeSleepingGpus || awakeSlots.size() == totalNvidiaCards) &&
+        m_getCount && m_getHandleByIndex) {
+        unsigned int count = 0;
+        if (m_getCount(&count) == kNvmlSuccess && count > 0) {
+            for (unsigned int devIdx = 0; devIdx < count; ++devIdx) {
+                NvmlDevice dev = nullptr;
+                if (m_getHandleByIndex(devIdx, &dev) == kNvmlSuccess && dev) {
+                    queryDeviceMetrics(dev, "idx:" + std::to_string(devIdx));
+                }
             }
         }
     }

@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debug (ASan + UBSan)
+            preset: debug-asan-ubsan
+            build_type: Debug
+            cxx_flags: '-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic'
+            linker_flags: '-fsanitize=address,undefined'
+            run_smoke: true
+            validate_desktop: false
+          - name: Release
+            preset: release
+            build_type: Release
+            cxx_flags: '-Wall -Wextra -Wpedantic'
+            linker_flags: ''
+            run_smoke: false
+            validate_desktop: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            qt6-base-dev \
+            qt6-svg-dev \
+            desktop-file-utils \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libxkbcommon-dev
+
+      - name: Configure SightProc
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="${{ matrix.cxx_flags }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.linker_flags }}"
+
+      - name: Build SightProc and unit tests
+        run: cmake --build build --parallel
+
+      - name: Run unit tests (CTest)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run CLI smoke tests under sanitizers
+        if: ${{ matrix.run_smoke }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ./build/sightproc --dump-telemetry
+          ./build/sightproc --dump-processes
+          ./build/sightproc --dump-services
+
+      - name: Validate desktop entry
+        if: ${{ matrix.validate_desktop }}
+        run: desktop-file-validate sightproc.desktop

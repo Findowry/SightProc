@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 namespace sysmon {
@@ -156,7 +157,7 @@ private:
     FnGetRunningProcsV1 m_getComputeProcsV1{nullptr};
     FnGetRunningProcsV1 m_getGraphicsProcsV1{nullptr};
     FnGetProcessUtilization m_getProcessUtilization{nullptr};
-    std::unordered_map<unsigned int, unsigned long long> m_lastUtilTsUs;
+    std::unordered_map<std::string, unsigned long long> m_lastUtilTsUs;
 };
 
 } // namespace sysmon

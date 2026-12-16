@@ -127,13 +127,6 @@ void parseExecLine(const QString& execLine, QString& outExecBin, QString& outFla
 } // namespace
 
 void DesktopEntryIndex::reload() {
-    m_entries.clear();
-    m_byDesktopIdLower.clear();
-    m_byFlatpakIdLower.clear();
-    m_byExecLower.clear();
-    m_byWmClassLower.clear();
-    m_anyIconByBinLower.clear();
-
     const QString home = QDir::homePath();
     const QStringList dirs = {
         QStringLiteral("/usr/share/applications"),
@@ -142,6 +135,16 @@ void DesktopEntryIndex::reload() {
         home + QStringLiteral("/.local/share/flatpak/exports/share/applications"),
         home + QStringLiteral("/.local/share/applications"),
     };
+    loadFromDirectories(dirs);
+}
+
+void DesktopEntryIndex::loadFromDirectories(const QStringList& dirs) {
+    m_entries.clear();
+    m_byDesktopIdLower.clear();
+    m_byFlatpakIdLower.clear();
+    m_byExecLower.clear();
+    m_byWmClassLower.clear();
+    m_anyIconByBinLower.clear();
 
     for (const QString& dir : dirs) {
         scanDirectory(dir);

@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace sysmon {
@@ -28,6 +29,7 @@ public:
     DesktopEntryIndex() = default;
 
     void reload();
+    void loadFromDirectories(const QStringList& dirs);
     [[nodiscard]] bool isLoaded() const noexcept { return m_loaded; }
 
     [[nodiscard]] int entryCount() const noexcept { return static_cast<int>(m_entries.size()); }

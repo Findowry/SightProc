@@ -134,6 +134,8 @@ private:
     void writeImmediate(const QString& key, const QVariant& value);
     void removeImmediate(const QString& key);
     void scheduleSave(const QString& key, const QVariant& value);
+    void ensureQuitHook();
+    void handleAboutToQuit();
 
     Language m_language{Language::English};
     int m_refreshIntervalMs{1000};
@@ -160,6 +162,7 @@ private:
     QByteArray m_performanceSplitterState;
     QHash<QString, QVariant> m_pendingWrites;
     QTimer* m_saveTimer{nullptr};
+    bool m_aboutToQuitConnected{false};
 };
 
 } // namespace sysmon

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -44,22 +45,17 @@ bool isNumericName(const char* name) {
 std::uint64_t readTotalCpuTicks() {
     std::ifstream statFile("/proc/stat");
     std::string line;
-    if (!std::getline(statFile, line) || !line.starts_with("cpu ")) {
+    if (!std::getline(statFile, line)) {
         return 0;
     }
-    std::istringstream iss(line);
-    std::string tag;
-    iss >> tag;
-    std::uint64_t val = 0;
-    std::uint64_t sum = 0;
-    while (iss >> val) {
-        sum += val;
-    }
-    return sum;
+    return ProcessCollector::parseTotalCpuTicksLine(line);
 }
 
 bool readSmallFile(const char* path, std::string& out) {
-    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    int fd = -1;
+    do {
+        fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) {
         return false;
     }
@@ -67,7 +63,14 @@ bool readSmallFile(const char* path, std::string& out) {
     char buf[4096];
     for (;;) {
         const ssize_t n = ::read(fd, buf, sizeof(buf));
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) {
             break;
         }
         out.append(buf, static_cast<std::size_t>(n));
@@ -77,29 +80,6 @@ bool readSmallFile(const char* path, std::string& out) {
     }
     ::close(fd);
     return true;
-}
-
-std::uint64_t parseMemValueWithUnit(std::string_view sv) {
-    sv = std::string_view(sysfs::trim(sv));
-    while (!sv.empty() && std::isdigit(static_cast<unsigned char>(sv.front())) == 0) {
-        sv.remove_prefix(1);
-    }
-    std::uint64_t val = 0;
-    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
-    if (ec != std::errc{}) {
-        return 0;
-    }
-    const std::string unit = sysfs::trim(std::string_view(ptr, sv.data() + sv.size() - ptr));
-    if (unit == "KiB" || unit == "kB") {
-        return val * 1024ULL;
-    }
-    if (unit == "MiB" || unit == "MB") {
-        return val * 1024ULL * 1024ULL;
-    }
-    if (unit == "GiB" || unit == "GB") {
-        return val * 1024ULL * 1024ULL * 1024ULL;
-    }
-    return val;
 }
 
 std::uint64_t parseNanosecondsValue(std::string_view sv) {
@@ -166,6 +146,115 @@ bool isSessionHelperUnit(const QString& unitLower) {
 }
 
 } // namespace
+
+std::uint64_t ProcessCollector::parseMemValueWithUnit(std::string_view sv) {
+    const std::string trimmed = sysfs::trim(sv);
+    std::string_view view(trimmed);
+    while (!view.empty() && std::isdigit(static_cast<unsigned char>(view.front())) == 0) {
+        view.remove_prefix(1);
+    }
+    if (view.empty()) {
+        return 0;
+    }
+    std::uint64_t val = 0;
+    const auto [ptr, ec] = std::from_chars(view.data(), view.data() + view.size(), val);
+    if (ec != std::errc{}) {
+        return 0;
+    }
+    const std::string unit = sysfs::trim(std::string_view(ptr, view.data() + view.size() - ptr));
+    if (unit == "KiB" || unit == "kB") {
+        return val * 1024ULL;
+    }
+    if (unit == "MiB" || unit == "MB") {
+        return val * 1024ULL * 1024ULL;
+    }
+    if (unit == "GiB" || unit == "GB") {
+        return val * 1024ULL * 1024ULL * 1024ULL;
+    }
+    return val;
+}
+
+std::uint64_t ProcessCollector::parseTotalCpuTicksLine(std::string_view line) {
+    if (!line.starts_with("cpu ")) {
+        return 0;
+    }
+    std::istringstream iss{std::string(line)};
+    std::string tag;
+    std::uint64_t user = 0;
+    std::uint64_t nice = 0;
+    std::uint64_t system = 0;
+    std::uint64_t idle = 0;
+    std::uint64_t iowait = 0;
+    std::uint64_t irq = 0;
+    std::uint64_t softirq = 0;
+    std::uint64_t steal = 0;
+    // Linux /proc/stat: user zaten guest'i, nice zaten guest_nice'ı içerir;
+    // yalnızca ilk 8 alan toplanarak KVM/QEMU çift sayımı önlenir.
+    if (!(iss >> tag >> user >> nice >> system >> idle)) {
+        return 0;
+    }
+    (void)(iss >> iowait >> irq >> softirq >> steal);
+    return user + nice + system + idle + iowait + irq + softirq + steal;
+}
+
+bool ProcessCollector::parseProcStatLine(std::string_view statContent, ParsedProcStat& out) {
+    const auto openParen = statContent.find('(');
+    const auto closeParen = statContent.rfind(')');
+    if (openParen == std::string_view::npos || closeParen == std::string_view::npos ||
+        closeParen <= openParen) {
+        return false;
+    }
+
+    out = ParsedProcStat{};
+    out.rawComm = QString::fromUtf8(
+        statContent.data() + openParen + 1,
+        static_cast<qsizetype>(closeParen - openParen - 1));
+
+    std::istringstream iss{std::string(statContent.substr(closeParen + 1))};
+    std::uint64_t skipU = 0;
+    int pgrp = 0;
+    int session = 0;
+    int ttyNr = 0;
+    int tpgid = 0;
+    unsigned int flags = 0;
+    std::uint64_t cutime = 0;
+    std::uint64_t cstime = 0;
+    long priority = 0;
+    long niceVal = 0;
+    long numThreads = 1;
+    std::uint64_t itreal = 0;
+
+    if (!(iss >> out.stateChar >> out.ppid >> pgrp >> session >> ttyNr >> tpgid
+              >> flags >> skipU >> skipU >> skipU >> skipU >> out.utime >> out.stime
+              >> cutime >> cstime >> priority >> niceVal >> numThreads >> itreal
+              >> out.startTimeTicks)) {
+        return false;
+    }
+
+    constexpr unsigned int kPfKthread = 0x00200000U;
+    out.isKernelThread = (flags & kPfKthread) != 0U;
+    out.niceValue = static_cast<int>(niceVal);
+    out.threads = std::max(1, static_cast<int>(numThreads));
+    return true;
+}
+
+bool ProcessCollector::parseStatmLine(std::string_view statmContent,
+                                      std::uint64_t pageSize,
+                                      ParsedStatm& out) {
+    std::istringstream iss{std::string(statmContent)};
+    std::uint64_t vmPages = 0;
+    std::uint64_t rssPages = 0;
+    std::uint64_t sharedPages = 0;
+    if (!(iss >> vmPages >> rssPages >> sharedPages)) {
+        return false;
+    }
+    out.rssBytes = rssPages * pageSize;
+    out.sharedBytes = sharedPages * pageSize;
+    out.privateBytes = (out.rssBytes > out.sharedBytes)
+        ? (out.rssBytes - out.sharedBytes)
+        : 0ULL;
+    return true;
+}
 
 ProcessCollector::ProcessCollector(NvmlBridge& nvml)
     : m_nvml(nvml) {
@@ -253,50 +342,25 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             continue;
         }
 
-        const auto openParen = statContent.find('(');
-        const auto closeParen = statContent.rfind(')');
-        if (openParen == std::string::npos || closeParen == std::string::npos ||
-            closeParen <= openParen) {
+        ParsedProcStat parsedStat;
+        if (!parseProcStatLine(statContent, parsedStat)) {
             continue;
         }
 
         ProcessInfo proc;
         proc.pid = pid;
-        const QString rawComm = QString::fromUtf8(
-            statContent.data() + openParen + 1,
-            static_cast<qsizetype>(closeParen - openParen - 1));
+        const QString rawComm = parsedStat.rawComm;
         proc.name = rawComm;
+        proc.stateChar = parsedStat.stateChar;
+        proc.ppid = parsedStat.ppid;
+        proc.isKernelThread = parsedStat.isKernelThread;
+        proc.niceValue = parsedStat.niceValue;
+        proc.threads = parsedStat.threads;
+        proc.startTimeTicks = parsedStat.startTimeTicks;
 
-        std::uint64_t utime = 0;
-        std::uint64_t stime = 0;
-        std::uint64_t starttime = 0;
-        {
-            std::istringstream iss(statContent.substr(closeParen + 1));
-            std::uint64_t skipU = 0;
-            std::int64_t skipI = 0;
-            int pgrp = 0;
-            int session = 0;
-            int ttyNr = 0;
-            int tpgid = 0;
-            unsigned int flags = 0;
-            std::uint64_t cutime = 0;
-            std::uint64_t cstime = 0;
-            long priority = 0;
-            long niceVal = 0;
-            long numThreads = 1;
-            std::uint64_t itreal = 0;
-
-            if (!(iss >> proc.stateChar >> proc.ppid >> pgrp >> session >> ttyNr >> tpgid
-                      >> flags >> skipU >> skipU >> skipU >> skipU >> utime >> stime
-                      >> cutime >> cstime >> priority >> niceVal >> numThreads >> itreal
-                      >> starttime)) {
-                continue;
-            }
-            (void)skipI;
-            proc.niceValue = static_cast<int>(niceVal);
-            proc.threads = std::max(1, static_cast<int>(numThreads));
-            proc.startTimeTicks = starttime;
-        }
+        const std::uint64_t utime = parsedStat.utime;
+        const std::uint64_t stime = parsedStat.stime;
+        const std::uint64_t starttime = parsedStat.startTimeTicks;
 
         const ProcKey key{pid, starttime};
         if (const auto sIt = m_staticCache.find(key);
@@ -339,16 +403,14 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             }
         }
 
-        // Bellek (RSS ve Paylaşılan)
+        // Bellek (RSS, Özel ve Paylaşılan)
         std::snprintf(pathBuf, sizeof(pathBuf), "/proc/%d/statm", pid);
         if (readSmallFile(pathBuf, fileContent)) {
-            std::istringstream iss(fileContent);
-            std::uint64_t vmPages = 0;
-            std::uint64_t rssPages = 0;
-            std::uint64_t sharedPages = 0;
-            if (iss >> vmPages >> rssPages >> sharedPages) {
-                proc.rssBytes = rssPages * m_pageSize;
-                proc.sharedBytes = sharedPages * m_pageSize;
+            ParsedStatm statm;
+            if (parseStatmLine(fileContent, m_pageSize, statm)) {
+                proc.rssBytes = statm.rssBytes;
+                proc.sharedBytes = statm.sharedBytes;
+                proc.privateBytes = statm.privateBytes;
             }
         }
 
@@ -378,7 +440,6 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             proc.cmdline = QString::fromUtf8(sysfs::trim(fileContent));
         }
         if (proc.cmdline.isEmpty()) {
-            proc.isKernelThread = (proc.ppid == 2 || proc.pid == 2);
             proc.cmdline = QStringLiteral("[%1]").arg(proc.name);
         }
 
@@ -780,6 +841,7 @@ QVector<ApplicationInfo> ProcessCollector::buildApplications(
         target.instances.push_back(ProcessInstanceRef{p.pid, p.startTimeTicks});
         target.cpuPercent += p.cpuPercent;
         target.rssBytes += p.rssBytes;
+        target.privateBytes += p.privateBytes;
         target.sharedBytes += p.sharedBytes;
         if (p.ioReadable) {
             target.ioReadable = true;

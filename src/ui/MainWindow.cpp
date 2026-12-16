@@ -1,6 +1,7 @@
 #include "ui/MainWindow.h"
 
 #include "core/AppSettings.h"
+#include "core/DisplaySessionDetector.h"
 #include "core/FormatUtils.h"
 #include "core/Lang.h"
 #include "core/ProcessWorker.h"
@@ -46,6 +47,7 @@ MainWindow::MainWindow(QWidget* parent)
     connectSettingsSignals();
     retranslateUi();
     applyAllAppearances();
+    m_displaySession = detectActiveDisplaySession(QGuiApplication::platformName());
     updateStyleStatus();
     startWorkers();
 }
@@ -292,13 +294,14 @@ void MainWindow::startWorkers() {
     const auto& s = AppSettings::instance();
 
     m_telemetryWorker = new TelemetryWorker(m_nvml);
-    m_telemetryWorker->setQtPlatformName(QGuiApplication::platformName());
     m_telemetryWorker->setIntervalMs(s.refreshIntervalMs());
     m_telemetryWorker->setProbeSleepingGpus(s.probeSleepingGpus());
     m_telemetryWorker->moveToThread(&m_telemetryThread);
 
     connect(&m_telemetryThread, &QThread::started,
             m_telemetryWorker, &TelemetryWorker::start);
+    connect(&m_telemetryThread, &QThread::finished,
+            m_telemetryWorker, &QObject::deleteLater);
     connect(m_telemetryWorker, &TelemetryWorker::snapshotReady,
             m_performanceTab, &PerformanceTab::onTelemetrySnapshot,
             Qt::QueuedConnection);
@@ -313,6 +316,8 @@ void MainWindow::startWorkers() {
 
     connect(&m_processThread, &QThread::started,
             m_processWorker, &ProcessWorker::start);
+    connect(&m_processThread, &QThread::finished,
+            m_processWorker, &QObject::deleteLater);
     connect(m_processWorker, &ProcessWorker::snapshotReady,
             m_applicationsTab, &ApplicationsTab::onProcessSnapshot,
             Qt::QueuedConnection);
@@ -336,23 +341,25 @@ void MainWindow::shutdownWorkers() {
 
     if (m_telemetryWorker) {
         if (m_telemetryThread.isRunning()) {
-            QMetaObject::invokeMethod(m_telemetryWorker, &TelemetryWorker::stop,
-                                      Qt::QueuedConnection);
+            QMetaObject::invokeMethod(m_telemetryWorker.data(), &TelemetryWorker::stop,
+                                      Qt::BlockingQueuedConnection);
             m_telemetryThread.quit();
             m_telemetryThread.wait();
+        } else {
+            delete m_telemetryWorker;
         }
-        delete m_telemetryWorker;
         m_telemetryWorker = nullptr;
     }
 
     if (m_processWorker) {
         if (m_processThread.isRunning()) {
-            QMetaObject::invokeMethod(m_processWorker, &ProcessWorker::stop,
-                                      Qt::QueuedConnection);
+            QMetaObject::invokeMethod(m_processWorker.data(), &ProcessWorker::stop,
+                                      Qt::BlockingQueuedConnection);
             m_processThread.quit();
             m_processThread.wait();
+        } else {
+            delete m_processWorker;
         }
-        delete m_processWorker;
         m_processWorker = nullptr;
     }
 
@@ -434,13 +441,30 @@ void MainWindow::showAboutDialog() {
     box.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
     const QString desc = trText("Qt6 Widgets C++20 based GNU/Linux system monitor",
                                 "Qt6 Widgets C++20 tabanlı GNU/Linux sistem monitörü");
+    const QString licenseLine = trText("License: GNU GPL v3.0 or later (GPL-3.0-or-later)",
+                                       "Lisans: GNU GPL v3.0 veya üzeri (GPL-3.0-or-later)");
+#ifdef SIGHTPROC_LEGACY_BUILD
+    box.setText(
+        QStringLiteral("<h3>SightProc " SIGHTPROC_VERSION " (Legacy)</h3>"
+                       "<p>You are using a legacy version of SightProc that doesn't offer "
+                       "proper customization. This version is built for Qt 6.9 and glibc "
+                       "2.35+ compatibility.</p>"
+                       "<p>Your sight into /proc.</p>"
+                       "<p>%1</p>"
+                       "<p>%2</p>"
+                       "<p><a href=\"https://github.com/Findowry/SightProc\">"
+                       "https://github.com/Findowry/SightProc</a></p>")
+            .arg(desc, licenseLine));
+#else
     box.setText(
         QStringLiteral("<h3>SightProc " SIGHTPROC_VERSION "</h3>"
                        "<p>Your sight into /proc.</p>"
                        "<p>%1</p>"
+                       "<p>%2</p>"
                        "<p><a href=\"https://github.com/Findowry/SightProc\">"
                        "https://github.com/Findowry/SightProc</a></p>")
-            .arg(desc));
+            .arg(desc, licenseLine));
+#endif
     box.exec();
 }
 
@@ -542,9 +566,9 @@ void MainWindow::updateStyleStatus() {
     const QString pausedTag = (m_pauseButton && m_pauseButton->isChecked())
         ? trText(" [PAUSED]", " [DURAKLATILDI]")
         : QString{};
-    const QString sessionSuffix = m_lastSnapshot.displaySession.isEmpty()
+    const QString sessionSuffix = m_displaySession.isEmpty()
         ? QString{}
-        : QStringLiteral("  |  %1").arg(m_lastSnapshot.displaySession);
+        : QStringLiteral("  |  %1").arg(m_displaySession);
 
     statusBar()->showMessage(
         QStringLiteral("CPU: %1  |  %2: %3 / %4 (%5)  |  %6: %7%8%9")

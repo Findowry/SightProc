@@ -58,10 +58,10 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
   - Multi-series `hwmon` thermal sensor selection: plot specific temperature sensors together on the main chart from either the sensor table checkboxes or **+ Select Sensors**.
   - Additional per-device indicator charts separated by resizable vertical splitters (`QSplitter`) and customizable technical spec rows.
   - Optional smooth-sliding chart updates matched to the active refresh rate and floating numeric hover callouts.
-  - GPU monitoring reads `/sys/class/drm` and loads `libnvidia-ml.so.1` dynamically at runtime via `dlopen` (using NVML `_v2`/`_v3` ABI structures), with sleeping dGPUs (`D3cold`) left unpolled unless explicitly enabled.
+  - GPU monitoring reads `/sys/class/drm` and loads `libnvidia-ml.so.1` dynamically at runtime via `dlopen` (using NVML `_v2`/`_v3` ABI structures), with sleeping dGPUs (`D3cold`) (NVIDIA and AMD) left unpolled unless explicitly enabled.
 
 - **Applications Tab**
-  - Groups desktop applications using `.desktop` entries and `cgroup` hierarchy, summing per-app **CPU %**, **Memory (RAM)**, **Shared Memory**, **Disk I/O**, **TCP Network**, **GPU %**, and **VRAM**.
+  - Groups desktop applications using `.desktop` entries and `cgroup` hierarchy, summing per-app **CPU %**, **Memory (RAM)**, **Private Memory**, **Shared Memory**, **Disk I/O**, **TCP Network**, **GPU %**, and **VRAM**.
 
 - **Processes Tab**
   - Reads `/proc` across the full system process table with expandable PPID tree hierarchy (`ProcessTreeModel`) or flat list view, desktop icon resolution, and full binary/script name restoration beyond Linux's 15-byte `comm` limit.
@@ -104,7 +104,8 @@ Download `SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.
 chmod +x SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
 ./SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
 ```
-**Important:** GitHub Actions started deprecating ubuntu-22.04 on 2026-09-17 (retires 2027-04-17). I will keep this version and release new versions for glibc 2.35 legacy AppImage compatibility until March 2027. Also, this version is not the pure src version, it is patched to be compatible with Qt 6.9 instead of the project's 6.10+ target. This version also has Qt libraries bundled in it, so it'll work almost everywhere. **This version doesn't offer any proper customization, and it comes with Fusion.** This is against my principles and project's philosophy but I'll maintain it for systems don't have Qt alongside systems with older glibc versions until March 2027.
+**Important:** GitHub Actions started deprecating `ubuntu-22.04` on 2026-09-17 (retires 2027-04-17). I will keep this version and release new versions for glibc 2.35 legacy AppImage compatibility until March 2027. It is built from the exact same source code (using `-DSIGHTPROC_LEGACY_BUILD=ON` only for the About dialog notice) with Qt 6.9 libraries bundled in, so it works on systems without Qt 6.10+ or with older glibc (`2.35–2.38`). This version also has Qt libraries bundled in it, so it'll work almost everywhere. **This version doesn't offer any proper customization, and it comes with Fusion.** This is against my principles and project's philosophy but I'll maintain it for systems that don't have Qt alongside systems with older glibc versions until March 2027.
+
 ### Arch Linux (`PKGBUILD`)
 
 An Arch Linux package definition is provided at [`packaging/PKGBUILD`](packaging/PKGBUILD). To build and install locally from the release tarball (or adapt `source` for a local checkout):
@@ -120,19 +121,21 @@ BUILDDIR=/tmp/sightproc-build makepkg -si
 
 ### Build from Source (CMake + Ninja)
 
-SightProc requires a C++20 compiler (like G++ or Clang++), CMake (`>= 3.22`), Ninja, and Qt 6 (`Qt6::Widgets`, plus `qt6-svg` at runtime for the SVG icon; Qt `>= 6.10` is used for `QSortFilterProxyModel::beginFilterChange`/`endFilterChange`).
+### Build from Source (CMake + Ninja)
+
+SightProc requires a C++20 compiler (such as G++ or Clang++), CMake (`>= 3.22`), Ninja, and Qt 6 (`>= 6.4`, `Qt6::Widgets` + `Qt6::Svg`; `Qt6::Test` if running tests). Qt 6.4–6.9 and Qt 6.10+ are both supported automatically with no extra flags.
 
 Install dependencies on Arch Linux:
-
 ```bash
 sudo pacman -S --needed base-devel cmake ninja qt6-base qt6-svg
 ```
 
-Configure and build:
+Configure, build and run tests:
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
 Run directly from the build directory (the SVG icon [`data/icons/sightproc.svg`](data/icons/sightproc.svg) is embedded via Qt resources):

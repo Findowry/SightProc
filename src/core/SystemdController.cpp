@@ -9,6 +9,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <unistd.h>
 
 namespace sysmon {
 
@@ -63,6 +64,15 @@ SystemdController::SystemdController(QObject* parent)
 
 SystemdController::~SystemdController() {
     stopAll();
+}
+
+bool SystemdController::isAllowedAction(const QString& action) {
+    return action == QStringLiteral("start") ||
+           action == QStringLiteral("stop") ||
+           action == QStringLiteral("restart") ||
+           action == QStringLiteral("reload") ||
+           action == QStringLiteral("enable") ||
+           action == QStringLiteral("disable");
 }
 
 QVector<ServiceInfo> SystemdController::parseUnitFilesOutput(const QString& output) {
@@ -133,7 +143,10 @@ void SystemdController::refreshUnits(ServiceScope scope) {
                 }
             });
     connect(m_unitsProc, &QProcess::errorOccurred,
-            this, [this, gen, proc = m_unitsProc](QProcess::ProcessError) {
+            this, [this, gen, proc = m_unitsProc](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) {
+                    return;
+                }
                 if (gen == m_refreshGen && proc) {
                     m_pending.unitsDone = true;
                     m_pending.unitsExitCode = -1;
@@ -170,7 +183,10 @@ void SystemdController::refreshUnits(ServiceScope scope) {
                 }
             });
     connect(m_unitFilesProc, &QProcess::errorOccurred,
-            this, [this, gen, proc = m_unitFilesProc](QProcess::ProcessError) {
+            this, [this, gen, proc = m_unitFilesProc](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) {
+                    return;
+                }
                 if (gen == m_refreshGen && proc) {
                     m_pending.unitFilesDone = true;
                     m_pending.unitFilesExitCode = -1;
@@ -191,9 +207,11 @@ void SystemdController::refreshUnits(ServiceScope scope) {
 }
 
 void SystemdController::finalizeRefresh(std::uint64_t gen) {
-    if (gen != m_refreshGen || !m_pending.unitsDone || !m_pending.unitFilesDone) {
+    if (gen != m_refreshGen || m_pending.finalized ||
+        !m_pending.unitsDone || !m_pending.unitFilesDone) {
         return;
     }
+    m_pending.finalized = true;
 
     QVector<ServiceInfo> units = parseListUnitsOutput(m_pending.unitsStdout);
     const QVector<ServiceInfo> unitFiles = parseUnitFilesOutput(m_pending.unitFilesStdout);
@@ -238,13 +256,21 @@ void SystemdController::finalizeRefresh(std::uint64_t gen) {
 void SystemdController::performAction(ServiceScope scope,
                                       const QString& unitName,
                                       const QString& action) {
-    if (unitName.isEmpty() || action.isEmpty()) {
+    if (unitName.isEmpty()) {
+        return;
+    }
+    if (!isAllowedAction(action)) {
+        emit actionFinished(
+            false,
+            trText("Unsupported systemd action: %1", "Desteklenmeyen systemd eylemi: %1")
+                .arg(action));
         return;
     }
 
-    const QString program = (scope == ServiceScope::User)
-        ? QStringLiteral("systemctl")
-        : QStringLiteral("pkexec");
+    const bool usePkexec = (scope == ServiceScope::System && ::geteuid() != 0);
+    const QString program = usePkexec
+        ? QStringLiteral("pkexec")
+        : QStringLiteral("systemctl");
     auto* proc = new QProcess(this);
     proc->setProcessEnvironment(cLocaleEnv());
     m_actionProcs.push_back(proc);
@@ -304,9 +330,11 @@ void SystemdController::performAction(ServiceScope scope,
             });
 
     if (scope == ServiceScope::User) {
-        proc->start(program, {QStringLiteral("--user"), action, unitName});
+        proc->start(program, {QStringLiteral("--user"), action, QStringLiteral("--"), unitName});
+    } else if (usePkexec) {
+        proc->start(program, {QStringLiteral("systemctl"), action, QStringLiteral("--"), unitName});
     } else {
-        proc->start(program, {QStringLiteral("systemctl"), action, unitName});
+        proc->start(program, {action, QStringLiteral("--"), unitName});
     }
 }
 
@@ -329,7 +357,7 @@ void SystemdController::fetchLogs(ServiceScope scope,
         args << QStringLiteral("--user")
              << QStringLiteral("--user-unit=%1").arg(unitName);
     } else {
-        args << QStringLiteral("-u") << unitName;
+        args << QStringLiteral("--unit=%1").arg(unitName);
     }
     args << QStringLiteral("-n") << QString::number(std::clamp(lineCount, 20, 1000))
          << QStringLiteral("--no-pager")
@@ -427,49 +455,31 @@ void SystemdController::stopLogs() {
 }
 
 void SystemdController::stopAll() {
-    if (m_unitsProc) {
-        m_unitsProc->disconnect();
-        m_unitsProc->kill();
-        m_unitsProc->waitForFinished(200);
-        m_unitsProc->deleteLater();
-        m_unitsProc = nullptr;
-    }
-    if (m_unitFilesProc) {
-        m_unitFilesProc->disconnect();
-        m_unitFilesProc->kill();
-        m_unitFilesProc->waitForFinished(200);
-        m_unitFilesProc->deleteLater();
-        m_unitFilesProc = nullptr;
-    }
-    if (m_logProc) {
-        m_logProc->disconnect();
-        if (m_logProc->state() != QProcess::NotRunning) {
-            m_logProc->kill();
-            m_logProc->waitForFinished(100);
+    auto terminateAsync = [](QPointer<QProcess>& proc, bool forceKill) {
+        if (!proc) {
+            return;
         }
-        m_logProc->deleteLater();
-        m_logProc = nullptr;
-    }
-    for (const QPointer<QProcess>& p : m_stoppingProcs) {
-        if (p) {
-            p->disconnect();
-            if (p->state() != QProcess::NotRunning) {
-                p->kill();
-                p->waitForFinished(100);
+        proc->disconnect();
+        if (proc->state() != QProcess::NotRunning) {
+            if (forceKill) {
+                proc->kill();
+            } else {
+                proc->terminate();
             }
-            p->deleteLater();
         }
+        proc->deleteLater();
+        proc = nullptr;
+    };
+
+    terminateAsync(m_unitsProc, true);
+    terminateAsync(m_unitFilesProc, true);
+    terminateAsync(m_logProc, true);
+    for (QPointer<QProcess>& p : m_stoppingProcs) {
+        terminateAsync(p, true);
     }
     m_stoppingProcs.clear();
-    for (const QPointer<QProcess>& p : m_actionProcs) {
-        if (p) {
-            p->disconnect();
-            p->terminate();
-            if (!p->waitForFinished(200)) {
-                p->kill();
-            }
-            p->deleteLater();
-        }
+    for (QPointer<QProcess>& p : m_actionProcs) {
+        terminateAsync(p, false);
     }
     m_actionProcs.clear();
 }

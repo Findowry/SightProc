@@ -95,11 +95,12 @@ private:
 
     NvmlBridge m_nvml;
     QThread m_telemetryThread;
-    TelemetryWorker* m_telemetryWorker{nullptr};
+    QPointer<TelemetryWorker> m_telemetryWorker;
     QThread m_processThread;
-    ProcessWorker* m_processWorker{nullptr};
+    QPointer<ProcessWorker> m_processWorker;
     bool m_workersStopped{false};
 
+    QString m_displaySession;
     SystemTelemetrySnapshot m_lastSnapshot;
     bool m_hasLastSnapshot{false};
 };

@@ -50,6 +50,22 @@ bool extractSensorIndex(const std::string& filename,
     return true;
 }
 
+std::string buildStableHwmonPrefix(const std::filesystem::path& hwmonDir,
+                                   const std::string& hwmonName) {
+    std::error_code devEc;
+    const std::filesystem::path canonicalDev =
+        std::filesystem::canonical(hwmonDir / "device", devEc);
+    if (!devEc && !canonicalDev.empty()) {
+        std::string devStr = canonicalDev.string();
+        constexpr std::string_view kSysDevices = "/sys/devices/";
+        if (devStr.starts_with(kSysDevices)) {
+            devStr.erase(0, kSysDevices.size());
+        }
+        return hwmonName + "@" + devStr;
+    }
+    return hwmonName;
+}
+
 } // namespace
 
 HwmonReadings HwmonCollector::collect() {
@@ -89,9 +105,9 @@ HwmonReadings HwmonCollector::collect() {
     for (const auto& dir : hwmonDirs) {
         const std::string dirKey = dir.filename().string();
         const auto nameOpt = sysfs::readFirstLine(dir / "name");
-        const QString hwmonName = nameOpt
-            ? QString::fromStdString(*nameOpt)
-            : QString::fromStdString(dirKey);
+        const std::string hwmonNameStr = nameOpt ? *nameOpt : dirKey;
+        const QString hwmonName = QString::fromStdString(hwmonNameStr);
+        const std::string stablePrefix = buildStableHwmonPrefix(dir, hwmonNameStr);
 
         std::map<int, std::filesystem::path> tempInputs;
         std::map<int, std::filesystem::path> fanInputs;
@@ -117,15 +133,18 @@ HwmonReadings HwmonCollector::collect() {
                 continue;
             }
             ThermalSensor sensor;
-            sensor.id = QString::fromStdString(dirKey + ":temp" + std::to_string(idx));
+            sensor.legacyId = QString::fromStdString(dirKey + ":temp" + std::to_string(idx));
             sensor.hwmonName = hwmonName;
             sensor.tempC = static_cast<double>(*milliOpt) / 1000.0;
 
             const auto labelOpt = sysfs::readFirstLine(
                 dir / ("temp" + std::to_string(idx) + "_label"));
-            sensor.label = labelOpt && !labelOpt->empty()
-                ? QString::fromStdString(*labelOpt)
-                : QStringLiteral("temp%1").arg(idx);
+            const std::string labelStr = (labelOpt && !labelOpt->empty())
+                ? *labelOpt
+                : ("temp" + std::to_string(idx));
+            sensor.label = QString::fromStdString(labelStr);
+            sensor.id = QString::fromStdString(
+                stablePrefix + ":temp" + std::to_string(idx) + ":" + labelStr);
 
             if (const auto critOpt = sysfs::readInt64(
                     dir / ("temp" + std::to_string(idx) + "_crit"))) {
@@ -142,7 +161,14 @@ HwmonReadings HwmonCollector::collect() {
                 continue;
             }
             const int rpm = std::max(0, static_cast<int>(*rpmOpt));
-            const std::string fanId = dirKey + ":fan" + std::to_string(idx);
+
+            const auto labelOpt = sysfs::readFirstLine(
+                dir / ("fan" + std::to_string(idx) + "_label"));
+            const QString fanLabel = labelOpt && !labelOpt->empty()
+                ? QString::fromStdString(*labelOpt)
+                : QStringLiteral("%1 Fan %2").arg(hwmonName).arg(idx);
+            const std::string fanId =
+                stablePrefix + ":fan" + std::to_string(idx) + ":" + fanLabel.toStdString();
 
             auto [it, inserted] = m_fanMinMax.emplace(fanId, std::make_pair(rpm, rpm));
             if (!inserted) {
@@ -155,12 +181,7 @@ HwmonReadings HwmonCollector::collect() {
             FanTelemetry fan;
             fan.id = QString::fromStdString(fanId);
             fan.hwmonName = hwmonName;
-
-            const auto labelOpt = sysfs::readFirstLine(
-                dir / ("fan" + std::to_string(idx) + "_label"));
-            fan.label = labelOpt && !labelOpt->empty()
-                ? QString::fromStdString(*labelOpt)
-                : QStringLiteral("%1 Fan %2").arg(hwmonName).arg(idx);
+            fan.label = fanLabel;
 
             fan.rpm = rpm;
             fan.minObservedRpm = it->second.first;

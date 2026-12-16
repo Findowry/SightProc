@@ -47,6 +47,7 @@ void ProcessWorker::setIntervalMs(int ms) {
 }
 
 void ProcessWorker::setPaused(bool paused) {
+    const bool wasPaused = m_paused;
     m_paused = paused;
     if (!m_timer || m_stopped) {
         return;
@@ -54,7 +55,14 @@ void ProcessWorker::setPaused(bool paused) {
     if (paused) {
         m_timer->stop();
     } else {
-        m_lastTick = std::chrono::steady_clock::now();
+        if (wasPaused) {
+            // Duraklatma sonrası sahte CPU/GÇ/TCP sıçramasını önlemek için sessiz taban okuma.
+            (void)m_collector.collect(1.0, m_probeSleepingGpus);
+            m_lastTick = std::chrono::steady_clock::now();
+            m_hasTick = true;
+        } else {
+            m_lastTick = std::chrono::steady_clock::now();
+        }
         m_timer->start(m_warmupPending ? 400 : m_intervalMs);
     }
 }

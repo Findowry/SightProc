@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(SightProc VERSION 1.1.2 LANGUAGES CXX)
+project(SightProc VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,11 +8,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
-include(GNUInstallDirs)
+option(SIGHTPROC_LEGACY_BUILD "Enable legacy AppImage notice in About dialog" OFF)
 
-add_executable(sightproc
-    src/main.cpp
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg)
+include(GNUInstallDirs)
+include(CTest)
+
+add_library(sightproc_core STATIC
     src/core/Lang.h
     src/core/Lang.cpp
     src/core/AppSettings.h
@@ -63,6 +65,28 @@ add_executable(sightproc
     src/models/ApplicationTableModel.cpp
     src/models/ServiceTableModel.h
     src/models/ServiceTableModel.cpp
+)
+
+target_include_directories(sightproc_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(sightproc_core
+    PUBLIC
+        Qt6::Core
+        Qt6::Gui
+    PRIVATE
+        ${CMAKE_DL_LIBS}
+)
+
+target_compile_options(sightproc_core PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_executable(sightproc
+    src/main.cpp
     src/widgets/ThemeUtils.h
     src/widgets/ThemeUtils.cpp
     src/widgets/AreaChartWidget.h
@@ -91,17 +115,18 @@ add_executable(sightproc
     src/ui/PreferencesDialog.cpp
 )
 
-target_include_directories(sightproc PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-
 target_compile_definitions(sightproc PRIVATE
     SIGHTPROC_VERSION="${PROJECT_VERSION}"
 )
 
+if(SIGHTPROC_LEGACY_BUILD)
+    target_compile_definitions(sightproc PRIVATE SIGHTPROC_LEGACY_BUILD=1)
+endif()
+
 target_link_libraries(sightproc PRIVATE
+    sightproc_core
     Qt6::Widgets
-    ${CMAKE_DL_LIBS}
+    Qt6::Svg
 )
 
 target_compile_options(sightproc PRIVATE
@@ -126,3 +151,27 @@ install(FILES data/icons/sightproc.svg
 install(FILES sightproc.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
 )
+
+if(BUILD_TESTING)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+
+    function(sightproc_add_test test_name source_file)
+        add_executable(${test_name} ${source_file})
+        target_link_libraries(${test_name} PRIVATE
+            sightproc_core
+            Qt6::Test
+        )
+        target_compile_options(${test_name} PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+        )
+        add_test(NAME ${test_name} COMMAND ${test_name})
+    endfunction()
+
+    sightproc_add_test(tst_ring_buffer_format tests/tst_ring_buffer_format.cpp)
+    sightproc_add_test(tst_proc_parsers tests/tst_proc_parsers.cpp)
+    sightproc_add_test(tst_process_tree_model tests/tst_process_tree_model.cpp)
+    sightproc_add_test(tst_netlink_parser tests/tst_netlink_parser.cpp)
+    sightproc_add_test(tst_systemd_desktop tests/tst_systemd_desktop.cpp)
+endif()

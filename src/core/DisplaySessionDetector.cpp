@@ -91,6 +91,8 @@ bool loadX11Sym(void* lib, const char* name, Fn& out) {
     return true;
 }
 
+// Not: XSetErrorHandler süreç-geneli olduğundan detectX11WmComm() yalnızca
+// ana GUI iş parçacığından (qxcb ile aynı thread) çağrılmalıdır.
 QString detectX11WmComm() {
     if (qgetenv("DISPLAY").isEmpty()) {
         return {};

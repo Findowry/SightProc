@@ -79,6 +79,7 @@ void ApplicationsTab::setupUi() {
     m_tableView->setColumnWidth(ApplicationTableModel::ColName, 290);
     m_tableView->setColumnWidth(ApplicationTableModel::ColCpu, 96);
     m_tableView->setColumnWidth(ApplicationTableModel::ColMemoryRss, 132);
+    m_tableView->setColumnWidth(ApplicationTableModel::ColMemoryPrivate, 132);
     m_tableView->setColumnWidth(ApplicationTableModel::ColMemoryShared, 148);
     m_tableView->setColumnWidth(ApplicationTableModel::ColDiskIo, 130);
     m_tableView->setColumnWidth(ApplicationTableModel::ColNetwork, 120);

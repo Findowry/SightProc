@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 
@@ -16,6 +17,17 @@ struct SocketRates {
  */
 class NetlinkSockDiag {
 public:
+    struct InodeCounters {
+        std::uint64_t rxBytes{0};
+        std::uint64_t txBytes{0};
+    };
+
+    enum class ParseStatus {
+        Continue = 0,
+        Done,
+        Error
+    };
+
     NetlinkSockDiag() = default;
     ~NetlinkSockDiag();
 
@@ -25,12 +37,13 @@ public:
     [[nodiscard]] std::unordered_map<std::uint64_t, SocketRates>
     collectTcpInodeRates(double elapsedSec);
 
-private:
-    struct InodeCounters {
-        std::uint64_t rxBytes{0};
-        std::uint64_t txBytes{0};
-    };
+    [[nodiscard]] static ParseStatus parseNetlinkBuffer(
+        const std::uint8_t* data,
+        std::size_t totalBytes,
+        std::uint32_t expectedSeq,
+        std::unordered_map<std::uint64_t, InodeCounters>& outCounters);
 
+private:
     bool ensureSocketOpen();
     void resetSocket();
     void queryFamily(std::uint8_t family,

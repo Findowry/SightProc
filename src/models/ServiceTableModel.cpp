@@ -3,6 +3,7 @@
 #include "core/Lang.h"
 
 #include <QSet>
+#include <QtGlobal>
 
 namespace sysmon {
 
@@ -176,18 +177,28 @@ void ServiceFilterProxyModel::setSearchText(const QString& text) {
     if (m_searchText == trimmed) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_searchText = trimmed;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_searchText = trimmed;
+    invalidateRowsFilter();
+#endif
 }
 
 void ServiceFilterProxyModel::setStatusFilter(StatusFilter filter) {
     if (m_statusFilter == filter) {
         return;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_statusFilter = filter;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_statusFilter = filter;
+    invalidateRowsFilter();
+#endif
 }
 
 bool ServiceFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex&) const {

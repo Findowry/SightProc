@@ -166,6 +166,7 @@ struct GpuTelemetry {
 
 struct ThermalSensor {
     QString id;
+    QString legacyId;
     QString hwmonName;
     QString label;
     double tempC{-100.0};
@@ -213,7 +214,6 @@ struct SystemTelemetrySnapshot {
     QVector<FanTelemetry> fans;
     QVector<ThermalSensor> thermals;
     QVector<BatteryTelemetry> batteries;
-    QString displaySession;
 };
 
 struct ProcessInfo {
@@ -232,6 +232,7 @@ struct ProcessInfo {
 
     double cpuPercent{0.0};
     std::uint64_t rssBytes{0};
+    std::uint64_t privateBytes{0};
     std::uint64_t sharedBytes{0};
 
     bool ioReadable{false};
@@ -266,6 +267,7 @@ struct ApplicationInfo {
 
     double cpuPercent{0.0};
     std::uint64_t rssBytes{0};
+    std::uint64_t privateBytes{0};
     std::uint64_t sharedBytes{0};
 
     bool ioReadable{false};

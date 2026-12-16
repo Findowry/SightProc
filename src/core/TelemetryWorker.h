@@ -28,8 +28,6 @@ public:
     explicit TelemetryWorker(NvmlBridge& nvml, QObject* parent = nullptr);
     ~TelemetryWorker() override;
 
-    void setQtPlatformName(const QString& platformName);
-
 public slots:
     void start();
     void stop();
@@ -45,6 +43,7 @@ private slots:
 
 private:
     void collectAndEmit();
+    void rebaselineCounters();
 
     HwmonCollector m_hwmonCollector;
     CpuCollector m_cpuCollector;
@@ -53,8 +52,6 @@ private:
     NetworkCollector m_networkCollector;
     GpuCollector m_gpuCollector;
     BatteryCollector m_batteryCollector;
-    QString m_qtPlatformName;
-    QString m_cachedDisplaySession;
 
     QTimer* m_timer{nullptr};
     int m_intervalMs{1000};

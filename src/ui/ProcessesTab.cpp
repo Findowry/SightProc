@@ -34,10 +34,23 @@
 #include <csignal>
 #include <cstdint>
 #include <cstring>
+#include <unistd.h>
 
 namespace sysmon {
 
 namespace {
+
+bool isStoppingOrDestructiveSignal(int sig) noexcept {
+    switch (sig) {
+    case SIGCONT:
+    case SIGCHLD:
+    case SIGURG:
+    case SIGWINCH:
+        return false;
+    default:
+        return true;
+    }
+}
 
 struct SignalDef {
     int sig;
@@ -228,6 +241,7 @@ void ProcessesTab::setupUi() {
     m_treeView->setColumnWidth(ProcessTreeModel::ColState, 118);
     m_treeView->setColumnWidth(ProcessTreeModel::ColCpu, 76);
     m_treeView->setColumnWidth(ProcessTreeModel::ColMemoryRss, 102);
+    m_treeView->setColumnWidth(ProcessTreeModel::ColMemoryPrivate, 112);
     m_treeView->setColumnWidth(ProcessTreeModel::ColMemoryShared, 116);
     m_treeView->setColumnWidth(ProcessTreeModel::ColDiskIo, 114);
     m_treeView->setColumnWidth(ProcessTreeModel::ColNetwork, 112);
@@ -563,7 +577,9 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
         QAction* sigAct = allSignalsMenu->addAction(
             QStringLiteral("%1 — %2").arg(QString::fromLatin1(sd.name), desc));
         connect(sigAct, &QAction::triggered, this, [this, proc, sd]() {
-            if (sd.destructive && AppSettings::instance().confirmSigkill()) {
+            const int selfPid = static_cast<int>(::getpid());
+            if (sd.destructive && AppSettings::instance().confirmSigkill() &&
+                proc.pid != 1 && proc.pid != selfPid) {
                 const auto reply = QMessageBox::warning(
                     this,
                     trText("Send Destructive Signal", "Yıkıcı Sinyal Gönder"),
@@ -636,7 +652,8 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
             proc.pid, proc.startTimeTicks, proc.name, SIGTERM, QStringLiteral("SIGTERM"));
     });
     connect(killAct, &QAction::triggered, this, [this, proc]() {
-        if (AppSettings::instance().confirmSigkill()) {
+        const int selfPid = static_cast<int>(::getpid());
+        if (AppSettings::instance().confirmSigkill() && proc.pid != 1 && proc.pid != selfPid) {
             const auto reply = QMessageBox::warning(
                 this,
                 trText("Force Kill Process", "Süreci Zorla Öldür"),
@@ -699,6 +716,41 @@ void ProcessesTab::sendSignalToProcess(int pid,
                                        const QString& procName,
                                        int sig,
                                        const QString& sigLabel) {
+    if (sig < 1 || sig > 64) {
+        return;
+    }
+
+    if (pid == 1) {
+        const auto reply = QMessageBox::warning(
+            this,
+            trText("Critical System Process (PID 1)", "Kritik Sistem Süreci (PID 1)"),
+            trText("You are about to send %1 to PID 1 (%2), the system init process.\n"
+                   "This may destabilize, reboot, or halt the system. Continue?",
+                   "Sistem başlatma süreci olan PID 1 (%2) sürecine %1 göndermek üzeresiniz.\n"
+                   "Bu işlem sistemi kararsızlaştırabilir, yeniden başlatabilir veya durdurabilir. Devam edilsin mi?")
+                .arg(sigLabel, procName),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (reply != QMessageBox::Yes) {
+            return;
+        }
+    } else if (pid == static_cast<int>(::getpid()) && isStoppingOrDestructiveSignal(sig)) {
+        const auto reply = QMessageBox::warning(
+            this,
+            trText("Signal SightProc Itself", "SightProc'un Kendisine Sinyal Gönder"),
+            trText("You are about to send %1 to SightProc itself (PID %2).\n"
+                   "This may freeze or terminate SightProc. Continue?",
+                   "SightProc'un kendisine (PID %2) %1 göndermek üzeresiniz.\n"
+                   "Bu işlem SightProc'u dondurabilir veya sonlandırabilir. Devam edilsin mi?")
+                .arg(sigLabel)
+                .arg(pid),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (reply != QMessageBox::Yes) {
+            return;
+        }
+    }
+
     auto warnPidReused = [&]() {
         QMessageBox::warning(
             this,
@@ -729,7 +781,8 @@ void ProcessesTab::sendSignalToProcess(int pid,
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::Yes);
         if (reply == QMessageBox::Yes) {
-            if (!proc::verifySameProcess(pid, expectedStartTime)) {
+            const auto vr = proc::verifySameProcessDetailed(pid, expectedStartTime);
+            if (vr == proc::VerifyResult::Mismatch || vr == proc::VerifyResult::NotFound) {
                 warnPidReused();
                 return;
             }
@@ -785,7 +838,8 @@ void ProcessesTab::setProcessNice(int pid,
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::Yes);
         if (reply == QMessageBox::Yes) {
-            if (!proc::verifySameProcess(pid, expectedStartTime)) {
+            const auto vr = proc::verifySameProcessDetailed(pid, expectedStartTime);
+            if (vr == proc::VerifyResult::Mismatch || vr == proc::VerifyResult::NotFound) {
                 warnPidReused();
                 return;
             }

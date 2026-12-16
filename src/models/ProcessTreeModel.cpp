@@ -51,6 +51,9 @@ bool diffProcessColumns(const ProcessInfo& prev,
     if (prev.rssBytes != next.rssBytes) {
         mark(ProcessTreeModel::ColMemoryRss);
     }
+    if (prev.privateBytes != next.privateBytes) {
+        mark(ProcessTreeModel::ColMemoryPrivate);
+    }
     if (prev.sharedBytes != next.sharedBytes) {
         mark(ProcessTreeModel::ColMemoryShared);
     }
@@ -147,9 +150,15 @@ QVariant ProcessTreeModel::headerData(int section,
     if (orientation != Qt::Horizontal) {
         return {};
     }
-    if (role == Qt::ToolTipRole && section == ColNetwork) {
-        return trText("Measures TCP traffic only via rootless NETLINK_SOCK_DIAG (excludes UDP/QUIC).",
-                      "Root yetkisi olmadan NETLINK_SOCK_DIAG üzerinden yalnızca TCP trafiği ölçülür (UDP/QUIC hariç).");
+    if (role == Qt::ToolTipRole) {
+        if (section == ColMemoryPrivate) {
+            return trText("Estimated private memory (RSS - Shared) belonging exclusively to this process.",
+                          "Bu sürece özel tahmini bellek miktarı (RSS - Paylaşılan Bellek).");
+        }
+        if (section == ColNetwork) {
+            return trText("Measures TCP traffic only via rootless NETLINK_SOCK_DIAG (excludes UDP/QUIC).",
+                          "Root yetkisi olmadan NETLINK_SOCK_DIAG üzerinden yalnızca TCP trafiği ölçülür (UDP/QUIC hariç).");
+        }
     }
     if (role != Qt::DisplayRole) {
         return {};
@@ -167,6 +176,8 @@ QVariant ProcessTreeModel::headerData(int section,
         return trText("CPU %", "CPU %");
     case ColMemoryRss:
         return trText("Memory (RSS)", "Bellek (RSS)");
+    case ColMemoryPrivate:
+        return trText("Private Memory", "Özel Bellek");
     case ColMemoryShared:
         return trText("Shared Memory", "Paylaşılan Bellek");
     case ColDiskIo:
@@ -248,6 +259,8 @@ QVariant ProcessTreeModel::data(const QModelIndex& index, int role) const {
             return fmt::formatPercent(p.cpuPercent);
         case ColMemoryRss:
             return fmt::formatBytes(p.rssBytes);
+        case ColMemoryPrivate:
+            return fmt::formatBytes(p.privateBytes);
         case ColMemoryShared:
             return fmt::formatBytes(p.sharedBytes);
         case ColDiskIo:
@@ -331,6 +344,8 @@ QVariant ProcessTreeModel::data(const QModelIndex& index, int role) const {
             return p.cpuPercent;
         case ColMemoryRss:
             return static_cast<qulonglong>(p.rssBytes);
+        case ColMemoryPrivate:
+            return static_cast<qulonglong>(p.privateBytes);
         case ColMemoryShared:
             return static_cast<qulonglong>(p.sharedBytes);
         case ColDiskIo:

@@ -34,9 +34,15 @@ QVariant ApplicationTableModel::headerData(int section,
     if (orientation != Qt::Horizontal) {
         return {};
     }
-    if (role == Qt::ToolTipRole && section == ColNetwork) {
-        return trText("Measures TCP traffic only via rootless NETLINK_SOCK_DIAG (excludes UDP/QUIC).",
-                      "Root yetkisi olmadan NETLINK_SOCK_DIAG üzerinden yalnızca TCP trafiği ölçülür (UDP/QUIC hariç).");
+    if (role == Qt::ToolTipRole) {
+        if (section == ColMemoryPrivate) {
+            return trText("Estimated private memory (RSS - Shared) belonging exclusively to this application.",
+                          "Bu uygulamaya özel tahmini bellek miktarı (RSS - Paylaşılan Bellek).");
+        }
+        if (section == ColNetwork) {
+            return trText("Measures TCP traffic only via rootless NETLINK_SOCK_DIAG (excludes UDP/QUIC).",
+                          "Root yetkisi olmadan NETLINK_SOCK_DIAG üzerinden yalnızca TCP trafiği ölçülür (UDP/QUIC hariç).");
+        }
     }
     if (role != Qt::DisplayRole) {
         return {};
@@ -48,6 +54,8 @@ QVariant ApplicationTableModel::headerData(int section,
         return trText("CPU %", "CPU %");
     case ColMemoryRss:
         return trText("Memory (RAM)", "Bellek (RAM)");
+    case ColMemoryPrivate:
+        return trText("Private Memory", "Özel Bellek");
     case ColMemoryShared:
         return trText("Shared Memory", "Paylaşılan Bellek");
     case ColDiskIo:
@@ -116,6 +124,8 @@ QVariant ApplicationTableModel::data(const QModelIndex& index, int role) const {
             return fmt::formatPercent(app.cpuPercent);
         case ColMemoryRss:
             return fmt::formatBytes(app.rssBytes);
+        case ColMemoryPrivate:
+            return fmt::formatBytes(app.privateBytes);
         case ColMemoryShared:
             return fmt::formatBytes(app.sharedBytes);
         case ColDiskIo:
@@ -174,6 +184,8 @@ QVariant ApplicationTableModel::data(const QModelIndex& index, int role) const {
             return app.cpuPercent;
         case ColMemoryRss:
             return static_cast<qulonglong>(app.rssBytes);
+        case ColMemoryPrivate:
+            return static_cast<qulonglong>(app.privateBytes);
         case ColMemoryShared:
             return static_cast<qulonglong>(app.sharedBytes);
         case ColDiskIo:

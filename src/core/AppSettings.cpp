@@ -1,9 +1,9 @@
 #include "core/AppSettings.h"
 
-#include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QPalette>
 #include <QSettings>
 #include <QTimer>
@@ -74,10 +74,36 @@ AppSettings& AppSettings::instance() {
 AppSettings::AppSettings(QObject* parent)
     : QObject(parent) {
     load();
+    ensureQuitHook();
 }
 
 AppSettings::~AppSettings() {
+    if (QCoreApplication::instance() != nullptr) {
+        flushPendingSaves();
+    } else {
+        m_pendingWrites.clear();
+        m_saveTimer = nullptr;
+    }
+}
+
+void AppSettings::ensureQuitHook() {
+    if (m_aboutToQuitConnected) {
+        return;
+    }
+    if (QCoreApplication* app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit,
+                this, &AppSettings::handleAboutToQuit);
+        m_aboutToQuitConnected = true;
+    }
+}
+
+void AppSettings::handleAboutToQuit() {
     flushPendingSaves();
+    if (m_saveTimer) {
+        m_saveTimer->stop();
+        delete m_saveTimer;
+        m_saveTimer = nullptr;
+    }
 }
 
 void AppSettings::writeImmediate(const QString& key, const QVariant& value) {
@@ -102,6 +128,7 @@ void AppSettings::scheduleSave(const QString& key, const QVariant& value) {
         flushPendingSaves();
         return;
     }
+    ensureQuitHook();
     if (!m_saveTimer) {
         m_saveTimer = new QTimer(this);
         m_saveTimer->setSingleShot(true);
@@ -316,10 +343,10 @@ void AppSettings::resetTabScale(int tabIndex) {
 
 QColor AppSettings::defaultPresetColor(HardwareCategory cat, ColorPreset preset) const {
     if (preset == ColorPreset::SystemPalette) {
-        return QApplication::palette().color(QPalette::Highlight);
+        return QGuiApplication::palette().color(QPalette::Highlight);
     }
 
-    const QColor win = QApplication::palette().color(QPalette::Window);
+    const QColor win = QGuiApplication::palette().color(QPalette::Window);
     const bool isDarkTheme = (win.lightnessF() < 0.5f);
     const float hue = hueForCategory(cat);
 
@@ -332,7 +359,7 @@ QColor AppSettings::defaultPresetColor(HardwareCategory cat, ColorPreset preset)
         return QColor::fromHslF(hue, 0.62f, isDarkTheme ? 0.72f : 0.52f);
     case ColorPreset::SystemPalette:
     default:
-        return QApplication::palette().color(QPalette::Highlight);
+        return QGuiApplication::palette().color(QPalette::Highlight);
     }
 }
 

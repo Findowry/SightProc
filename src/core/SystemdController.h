@@ -37,6 +37,7 @@ public:
     void stopLogs();
     void stopAll();
 
+    [[nodiscard]] static bool isAllowedAction(const QString& action);
     [[nodiscard]] static QVector<ServiceInfo> parseUnitFilesOutput(const QString& output);
 
 signals:
@@ -53,6 +54,7 @@ private:
         ServiceScope scope{ServiceScope::System};
         bool unitsDone{false};
         bool unitFilesDone{false};
+        bool finalized{false};
         int unitsExitCode{0};
         int unitFilesExitCode{0};
         QString unitsStdout;

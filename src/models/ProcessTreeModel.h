@@ -33,6 +33,7 @@ public:
         ColState,
         ColCpu,
         ColMemoryRss,
+        ColMemoryPrivate,
         ColMemoryShared,
         ColDiskIo,
         ColNetwork,

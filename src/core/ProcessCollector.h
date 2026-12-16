@@ -6,6 +6,7 @@
 #include "core/TelemetryTypes.h"
 
 #include <cstdint>
+#include <string_view>
 #include <unordered_map>
 
 namespace sysmon {
@@ -16,11 +17,37 @@ namespace sysmon {
  */
 class ProcessCollector {
 public:
+    struct ParsedProcStat {
+        QString rawComm;
+        char stateChar{'S'};
+        int ppid{0};
+        bool isKernelThread{false};
+        int niceValue{0};
+        int threads{1};
+        std::uint64_t utime{0};
+        std::uint64_t stime{0};
+        std::uint64_t startTimeTicks{0};
+    };
+
+    struct ParsedStatm {
+        std::uint64_t rssBytes{0};
+        std::uint64_t sharedBytes{0};
+        std::uint64_t privateBytes{0};
+    };
+
     explicit ProcessCollector(NvmlBridge& nvml);
 
     void initialize();
     [[nodiscard]] ProcessSnapshot collect(double elapsedSec, bool probeSleepingGpus);
     [[nodiscard]] int desktopEntryCount() const noexcept { return m_desktopIndex.entryCount(); }
+
+    [[nodiscard]] static std::uint64_t parseMemValueWithUnit(std::string_view sv);
+    [[nodiscard]] static std::uint64_t parseTotalCpuTicksLine(std::string_view line);
+    [[nodiscard]] static bool parseProcStatLine(std::string_view statContent,
+                                                ParsedProcStat& out);
+    [[nodiscard]] static bool parseStatmLine(std::string_view statmContent,
+                                             std::uint64_t pageSize,
+                                             ParsedStatm& out);
 
 private:
     struct ProcKey {

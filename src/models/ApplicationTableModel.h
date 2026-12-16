@@ -21,6 +21,7 @@ public:
         ColName = 0,
         ColCpu,
         ColMemoryRss,
+        ColMemoryPrivate,
         ColMemoryShared,
         ColDiskIo,
         ColNetwork,

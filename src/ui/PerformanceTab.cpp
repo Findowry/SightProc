@@ -72,6 +72,19 @@ QString formatPwmControlMode(int mode) {
     }
 }
 
+bool matchesThermalSelection(const ThermalSensor& t, const QString& savedId) {
+    return t.id == savedId || (!t.legacyId.isEmpty() && t.legacyId == savedId);
+}
+
+bool isThermalSelected(const QStringList& selected, const ThermalSensor& t) {
+    for (const QString& selId : selected) {
+        if (matchesThermalSelection(t, selId)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QString translateBatteryStatus(const QString& raw) {
     if (raw == QStringLiteral("Charging")) {
         return trText("Charging", "Şarj Oluyor");
@@ -537,9 +550,12 @@ void PerformanceTab::openThermalSensorMenu() {
                                   .arg(t.hwmonName, t.label, fmt::formatTemp(t.tempC));
         QAction* act = menu.addAction(title);
         act->setCheckable(true);
-        act->setChecked(selected.contains(t.id));
-        connect(act, &QAction::toggled, this, [id = t.id](bool checked) {
+        act->setChecked(isThermalSelected(selected, t));
+        connect(act, &QAction::toggled, this, [id = t.id, legacyId = t.legacyId](bool checked) {
             QStringList list = AppSettings::instance().selectedThermalSensors();
+            if (!legacyId.isEmpty()) {
+                list.removeAll(legacyId);
+            }
             if (checked && !list.contains(id)) {
                 list.push_back(id);
             } else if (!checked) {
@@ -622,11 +638,15 @@ void PerformanceTab::onThermalItemChanged(QTableWidgetItem* item) {
         return;
     }
     const QString id = item->data(Qt::UserRole).toString();
+    const QString legacyId = item->data(Qt::UserRole + 1).toString();
     if (id.isEmpty()) {
         return;
     }
     const bool checked = (item->checkState() == Qt::Checked);
     QStringList list = AppSettings::instance().selectedThermalSensors();
+    if (!legacyId.isEmpty()) {
+        list.removeAll(legacyId);
+    }
     if (checked && !list.contains(id)) {
         list.push_back(id);
     } else if (!checked) {
@@ -1156,7 +1176,7 @@ void PerformanceTab::refreshCenterAndSpecs() {
         QVector<const ThermalSensor*> activeSensors;
         for (const QString& selId : selectedIds) {
             for (const auto& t : m_snapshot.thermals) {
-                if (t.id == selId) {
+                if (matchesThermalSelection(t, selId) && !activeSensors.contains(&t)) {
                     activeSensors.push_back(&t);
                     break;
                 }
@@ -1255,10 +1275,12 @@ void PerformanceTab::updateThermalTable(bool allowSelectionCheckboxes) {
         srcItem->setText(t.hwmonName);
         if (allowSelectionCheckboxes) {
             srcItem->setData(Qt::UserRole, t.id);
+            srcItem->setData(Qt::UserRole + 1, t.legacyId);
             srcItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-            srcItem->setCheckState(selectedIds.contains(t.id) ? Qt::Checked : Qt::Unchecked);
+            srcItem->setCheckState(isThermalSelected(selectedIds, t) ? Qt::Checked : Qt::Unchecked);
         } else {
             srcItem->setData(Qt::UserRole, QVariant());
+            srcItem->setData(Qt::UserRole + 1, QVariant());
             srcItem->setData(Qt::CheckStateRole, QVariant());
             srcItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         }

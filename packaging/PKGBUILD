@@ -1,9 +1,9 @@
 # Maintainer: SightProc Contributors
 # SightProc Arch Linux PKGBUILD
-# After tagging v1.1.2 on GitHub, update sha256sums with `updpkgsums`.
+# After tagging v1.2.0 on GitHub, update sha256sums with `updpkgsums`.
 
 pkgname=sightproc
-pkgver=1.1.2
+pkgver=1.2.0
 pkgrel=1
 pkgdesc='Qt6 Widgets C++20 based GNU/Linux system monitor'
 arch=('x86_64' 'aarch64')
@@ -14,7 +14,6 @@ makedepends=('cmake' 'ninja')
 optdepends=(
     'polkit: elevated process signals, renice, and systemd service actions'
     'nvidia-utils: runtime NVML telemetry for NVIDIA GPUs'
-    'kvantum: native translucent Kvantum theming'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
@@ -25,6 +24,10 @@ build() {
         -DCMAKE_INSTALL_PREFIX=/usr \
         -Wno-dev
     cmake --build build
+}
+
+check() {
+    QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 }
 
 package() {

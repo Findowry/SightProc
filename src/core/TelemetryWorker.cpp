@@ -1,5 +1,4 @@
 #include "core/TelemetryWorker.h"
-#include "core/DisplaySessionDetector.h"
 
 #include <QDateTime>
 #include <QTimer>
@@ -14,11 +13,6 @@ TelemetryWorker::TelemetryWorker(NvmlBridge& nvml, QObject* parent)
 
 TelemetryWorker::~TelemetryWorker() {
     stop();
-}
-
-void TelemetryWorker::setQtPlatformName(const QString& platformName) {
-    m_qtPlatformName = platformName;
-    m_cachedDisplaySession.clear();
 }
 
 void TelemetryWorker::start() {
@@ -56,6 +50,7 @@ void TelemetryWorker::setIntervalMs(int ms) {
 }
 
 void TelemetryWorker::setPaused(bool paused) {
+    const bool wasPaused = m_paused;
     m_paused = paused;
     if (!m_timer || m_stopped) {
         return;
@@ -63,9 +58,26 @@ void TelemetryWorker::setPaused(bool paused) {
     if (paused) {
         m_timer->stop();
     } else {
-        m_lastTick = std::chrono::steady_clock::now();
+        if (wasPaused) {
+            // Duraklatma süresince biriken sayaç farklarının ilk karede sahte tepe
+            // oluşturmasını önlemek için delta toplayıcılarını sessizce yeniden tabanla.
+            rebaselineCounters();
+        } else {
+            m_lastTick = std::chrono::steady_clock::now();
+        }
         m_timer->start(m_warmupPending ? 300 : m_intervalMs);
     }
+}
+
+void TelemetryWorker::rebaselineCounters() {
+    const HwmonReadings hw = m_hwmonCollector.collect();
+    const double pkgTemp = HwmonCollector::findCpuPackageTemp(hw.thermals);
+    (void)m_cpuCollector.collect(1.0, pkgTemp, hw.thermals);
+    (void)m_diskCollector.collect(1.0, hw.thermals);
+    (void)m_networkCollector.collect(1.0);
+    (void)m_gpuCollector.collect(1.0, m_probeSleepingGpus);
+    m_lastTick = std::chrono::steady_clock::now();
+    m_hasTick = true;
 }
 
 void TelemetryWorker::setProbeSleepingGpus(bool enable) {
@@ -108,10 +120,6 @@ void TelemetryWorker::collectAndEmit() {
     snapshot.networks = m_networkCollector.collect(elapsedSec);
     snapshot.gpus = m_gpuCollector.collect(elapsedSec, m_probeSleepingGpus);
     snapshot.batteries = m_batteryCollector.collect();
-    if (m_cachedDisplaySession.isEmpty()) {
-        m_cachedDisplaySession = detectActiveDisplaySession(m_qtPlatformName);
-    }
-    snapshot.displaySession = m_cachedDisplaySession;
 
     emit snapshotReady(snapshot);
 }

@@ -144,7 +144,19 @@ void GpuCollector::resolvePciNames() {
         return;
     }
 
-    std::ifstream pciIds("/usr/share/hwdata/pci.ids");
+    std::ifstream pciIds;
+    const char* const kPciIdsPaths[] = {
+        "/usr/share/hwdata/pci.ids",
+        "/usr/share/misc/pci.ids",
+        "/usr/share/pci.ids",
+    };
+    for (const char* path : kPciIdsPaths) {
+        pciIds.open(path);
+        if (pciIds.is_open()) {
+            break;
+        }
+        pciIds.clear();
+    }
     if (!pciIds.is_open()) {
         return;
     }
@@ -261,34 +273,40 @@ QVector<GpuTelemetry> GpuCollector::collect(double elapsedSec, bool probeSleepin
                 }
             }
         } else if (card.driver == QStringLiteral("amdgpu")) {
-            if (const auto busy = sysfs::readUint64(devDir / "gpu_busy_percent")) {
-                gpu.utilizationPercent = std::clamp(static_cast<double>(*busy), 0.0, 100.0);
-            }
-            if (const auto used = sysfs::readUint64(devDir / "mem_info_vram_used")) {
-                gpu.vramUsedBytes = *used;
-            }
-            if (const auto total = sysfs::readUint64(devDir / "mem_info_vram_total")) {
-                gpu.vramTotalBytes = *total;
-            }
-            const std::filesystem::path hwRoot = devDir / "hwmon";
-            ec.clear();
-            if (std::filesystem::exists(hwRoot, ec) && !ec) {
-                std::error_code iterEc;
-                for (std::filesystem::directory_iterator it(hwRoot, iterEc), end;
-                     !iterEc && it != end;
-                     it.increment(iterEc)) {
-                    if (const auto t = sysfs::readInt64(it->path() / "temp1_input")) {
-                        gpu.tempC = static_cast<double>(*t) / 1000.0;
+            const bool isD3Cold = (gpu.powerState == QStringLiteral("D3cold"));
+            if (isD3Cold && !probeSleepingGpus) {
+                gpu.sleeping = true;
+                gpu.utilizationPercent = 0.0;
+            } else {
+                if (const auto busy = sysfs::readUint64(devDir / "gpu_busy_percent")) {
+                    gpu.utilizationPercent = std::clamp(static_cast<double>(*busy), 0.0, 100.0);
+                }
+                if (const auto used = sysfs::readUint64(devDir / "mem_info_vram_used")) {
+                    gpu.vramUsedBytes = *used;
+                }
+                if (const auto total = sysfs::readUint64(devDir / "mem_info_vram_total")) {
+                    gpu.vramTotalBytes = *total;
+                }
+                const std::filesystem::path hwRoot = devDir / "hwmon";
+                ec.clear();
+                if (std::filesystem::exists(hwRoot, ec) && !ec) {
+                    std::error_code iterEc;
+                    for (std::filesystem::directory_iterator it(hwRoot, iterEc), end;
+                         !iterEc && it != end;
+                         it.increment(iterEc)) {
+                        if (const auto t = sysfs::readInt64(it->path() / "temp1_input")) {
+                            gpu.tempC = static_cast<double>(*t) / 1000.0;
+                        }
+                        if (const auto p = sysfs::readUint64(it->path() / "power1_average")) {
+                            gpu.powerWatts = static_cast<double>(*p) / 1000000.0;
+                        }
+                        if (const auto pwm = sysfs::readUint64(it->path() / "pwm1")) {
+                            gpu.fanPercent = std::clamp(static_cast<double>(*pwm) * 100.0 / 255.0,
+                                                        0.0,
+                                                        100.0);
+                        }
+                        break;
                     }
-                    if (const auto p = sysfs::readUint64(it->path() / "power1_average")) {
-                        gpu.powerWatts = static_cast<double>(*p) / 1000000.0;
-                    }
-                    if (const auto pwm = sysfs::readUint64(it->path() / "pwm1")) {
-                        gpu.fanPercent = std::clamp(static_cast<double>(*pwm) * 100.0 / 255.0,
-                                                    0.0,
-                                                    100.0);
-                    }
-                    break;
                 }
             }
         } else if (card.driver == QStringLiteral("i915") || card.driver == QStringLiteral("xe")) {

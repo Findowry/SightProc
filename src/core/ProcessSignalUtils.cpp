@@ -2,7 +2,8 @@
 
 #include <cerrno>
 #include <csignal>
-#include <fstream>
+#include <cstdio>
+#include <fcntl.h>
 #include <sstream>
 #include <string>
 #include <sys/resource.h>
@@ -11,44 +12,65 @@
 
 namespace sysmon::proc {
 
-namespace {
-
-enum class VerifyStatus {
-    Match,
-    NotFound,
-    Mismatch
-};
-
-VerifyStatus checkSameProcess(int pid, std::uint64_t expectedStartTime) {
-    if (expectedStartTime == 0) {
-        return VerifyStatus::Match;
+std::optional<std::uint64_t> readProcStartTimeTicks(int pid, int* outErrno) {
+    if (outErrno) {
+        *outErrno = 0;
     }
-    errno = 0;
-    const auto live = readProcStartTimeTicks(pid);
-    if (!live.has_value()) {
-        const int err = errno;
-        if (err == ENOENT || err == ESRCH) {
-            return VerifyStatus::NotFound;
-        }
-        return VerifyStatus::Mismatch;
-    }
-    return (*live == expectedStartTime) ? VerifyStatus::Match : VerifyStatus::Mismatch;
-}
-
-} // namespace
-
-std::optional<std::uint64_t> readProcStartTimeTicks(int pid) {
     if (pid <= 0) {
+        if (outErrno) {
+            *outErrno = ESRCH;
+        }
         errno = ESRCH;
         return std::nullopt;
     }
-    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
-    std::string line;
-    if (!std::getline(file, line)) {
+
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+
+    int fd = -1;
+    do {
+        fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        const int err = errno;
+        if (outErrno) {
+            *outErrno = err;
+        }
+        errno = err;
         return std::nullopt;
     }
+
+    std::string line;
+    char buf[1024];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            const int err = errno;
+            ::close(fd);
+            if (outErrno) {
+                *outErrno = err;
+            }
+            errno = err;
+            return std::nullopt;
+        }
+        if (n == 0) {
+            break;
+        }
+        line.append(buf, static_cast<std::size_t>(n));
+        if (line.size() >= 8192) {
+            break;
+        }
+    }
+    ::close(fd);
+
     const auto closeParen = line.rfind(')');
     if (closeParen == std::string::npos) {
+        if (outErrno) {
+            *outErrno = EINVAL;
+        }
         return std::nullopt;
     }
     std::istringstream iss(line.substr(closeParen + 1));
@@ -60,17 +82,42 @@ std::optional<std::uint64_t> readProcStartTimeTicks(int pid) {
     if (!(iss >> stateChar >> skipI >> skipI >> skipI >> skipI >> skipI
               >> skipU >> skipU >> skipU >> skipU >> skipU >> skipU >> skipU
               >> skipU >> skipU >> skipL >> skipL >> skipL >> skipU >> starttime)) {
+        if (outErrno) {
+            *outErrno = EINVAL;
+        }
         return std::nullopt;
     }
     return starttime;
 }
 
-bool verifySameProcess(int pid, std::uint64_t expectedStartTime) {
-    if (expectedStartTime == 0) {
-        return true;
+VerifyResult verifySameProcessDetailed(int pid,
+                                       std::uint64_t expectedStartTime,
+                                       int* outErrno) {
+    if (outErrno) {
+        *outErrno = 0;
     }
-    const auto live = readProcStartTimeTicks(pid);
-    return live.has_value() && *live == expectedStartTime;
+    if (expectedStartTime == 0) {
+        return VerifyResult::Match;
+    }
+    int readErr = 0;
+    const auto live = readProcStartTimeTicks(pid, &readErr);
+    if (!live.has_value()) {
+        if (outErrno) {
+            *outErrno = readErr;
+        }
+        if (readErr == ENOENT || readErr == ESRCH) {
+            return VerifyResult::NotFound;
+        }
+        if (readErr == EACCES || readErr == EPERM) {
+            return VerifyResult::PermissionDenied;
+        }
+        return VerifyResult::Mismatch;
+    }
+    return (*live == expectedStartTime) ? VerifyResult::Match : VerifyResult::Mismatch;
+}
+
+bool verifySameProcess(int pid, std::uint64_t expectedStartTime) {
+    return verifySameProcessDetailed(pid, expectedStartTime) == VerifyResult::Match;
 }
 
 int openPidFd(int pid) {
@@ -90,6 +137,12 @@ SignalResult sendSignalSafe(int pid,
     if (outErrno) {
         *outErrno = 0;
     }
+    if (sig < 1 || sig > 64) {
+        if (outErrno) {
+            *outErrno = EINVAL;
+        }
+        return SignalResult::Failed;
+    }
     if (pid <= 0) {
         if (outErrno) {
             *outErrno = ESRCH;
@@ -105,16 +158,23 @@ SignalResult sendSignalSafe(int pid,
         return SignalResult::NotFound;
     }
 
-    const VerifyStatus verified = checkSameProcess(pid, expectedStartTime);
-    if (verified != VerifyStatus::Match) {
+    int verifyErr = 0;
+    const VerifyResult verified = verifySameProcessDetailed(pid, expectedStartTime, &verifyErr);
+    if (verified != VerifyResult::Match) {
         if (pidfd >= 0) {
             ::close(pidfd);
         }
-        if (verified == VerifyStatus::NotFound) {
+        if (verified == VerifyResult::NotFound) {
             if (outErrno) {
                 *outErrno = ESRCH;
             }
             return SignalResult::NotFound;
+        }
+        if (verified == VerifyResult::PermissionDenied) {
+            if (outErrno) {
+                *outErrno = verifyErr;
+            }
+            return SignalResult::PermissionDenied;
         }
         return SignalResult::PidReused;
     }
@@ -171,16 +231,23 @@ SignalResult setPrioritySafe(int pid,
         return SignalResult::NotFound;
     }
 
-    const VerifyStatus verified = checkSameProcess(pid, expectedStartTime);
-    if (verified != VerifyStatus::Match) {
+    int verifyErr = 0;
+    const VerifyResult verified = verifySameProcessDetailed(pid, expectedStartTime, &verifyErr);
+    if (verified != VerifyResult::Match) {
         if (pidfd >= 0) {
             ::close(pidfd);
         }
-        if (verified == VerifyStatus::NotFound) {
+        if (verified == VerifyResult::NotFound) {
             if (outErrno) {
                 *outErrno = ESRCH;
             }
             return SignalResult::NotFound;
+        }
+        if (verified == VerifyResult::PermissionDenied) {
+            if (outErrno) {
+                *outErrno = verifyErr;
+            }
+            return SignalResult::PermissionDenied;
         }
         return SignalResult::PidReused;
     }

@@ -55,6 +55,103 @@ bool NetlinkSockDiag::ensureSocketOpen() {
     return true;
 }
 
+NetlinkSockDiag::ParseStatus NetlinkSockDiag::parseNetlinkBuffer(
+    const std::uint8_t* data,
+    std::size_t totalBytes,
+    std::uint32_t expectedSeq,
+    std::unordered_map<std::uint64_t, InodeCounters>& outCounters) {
+    if (!data || totalBytes < sizeof(nlmsghdr)) {
+        return ParseStatus::Continue;
+    }
+
+    std::size_t offset = 0;
+
+    while (offset + sizeof(nlmsghdr) <= totalBytes) {
+        nlmsghdr nlh{};
+        std::memcpy(&nlh, data + offset, sizeof(nlh));
+
+        if (nlh.nlmsg_len < sizeof(nlmsghdr) || offset + nlh.nlmsg_len > totalBytes) {
+            break;
+        }
+
+        if (nlh.nlmsg_seq != expectedSeq) {
+            const std::size_t nlStep = NLMSG_ALIGN(nlh.nlmsg_len);
+            if (nlStep == 0) {
+                break;
+            }
+            offset += nlStep;
+            continue;
+        }
+
+        if (nlh.nlmsg_type == NLMSG_DONE) {
+            return ParseStatus::Done;
+        }
+        if (nlh.nlmsg_type == NLMSG_ERROR) {
+            return ParseStatus::Error;
+        }
+
+        const std::size_t diagMsgOffset = offset + NLMSG_ALIGN(sizeof(nlmsghdr));
+        if (diagMsgOffset + sizeof(inet_diag_msg) <= offset + nlh.nlmsg_len) {
+            inet_diag_msg diagMsg{};
+            std::memcpy(&diagMsg, data + diagMsgOffset, sizeof(diagMsg));
+
+            if (diagMsg.idiag_inode != 0) {
+                std::size_t rtaOffset = diagMsgOffset + NLMSG_ALIGN(sizeof(inet_diag_msg));
+                const std::size_t msgEnd = offset + nlh.nlmsg_len;
+
+                while (rtaOffset + sizeof(rtattr) <= msgEnd) {
+                    rtattr rta{};
+                    std::memcpy(&rta, data + rtaOffset, sizeof(rta));
+
+                    if (rta.rta_len < sizeof(rtattr) || rtaOffset + rta.rta_len > msgEnd) {
+                        break;
+                    }
+
+                    if (rta.rta_type == INET_DIAG_INFO) {
+                        const std::size_t payloadOffset =
+                            rtaOffset + RTA_ALIGN(sizeof(rtattr));
+                        const std::size_t payloadLen =
+                            static_cast<std::size_t>(rta.rta_len) - RTA_ALIGN(sizeof(rtattr));
+                        constexpr std::size_t needed =
+                            offsetof(tcp_info, tcpi_bytes_sent) +
+                            sizeof(tcp_info::tcpi_bytes_sent);
+
+                        if (payloadLen >= needed) {
+                            tcp_info info{};
+                            const std::size_t copyBytes = std::min(payloadLen, sizeof(info));
+                            std::memcpy(&info, data + payloadOffset, copyBytes);
+
+                            const std::uint64_t tx = (info.tcpi_bytes_sent > 0)
+                                ? static_cast<std::uint64_t>(info.tcpi_bytes_sent)
+                                : static_cast<std::uint64_t>(info.tcpi_bytes_acked);
+                            const std::uint64_t rx =
+                                static_cast<std::uint64_t>(info.tcpi_bytes_received);
+
+                            auto& slot = outCounters[static_cast<std::uint64_t>(diagMsg.idiag_inode)];
+                            slot.rxBytes = std::max(slot.rxBytes, rx);
+                            slot.txBytes = std::max(slot.txBytes, tx);
+                        }
+                    }
+
+                    const std::size_t step = RTA_ALIGN(rta.rta_len);
+                    if (step == 0) {
+                        break;
+                    }
+                    rtaOffset += step;
+                }
+            }
+        }
+
+        const std::size_t nlStep = NLMSG_ALIGN(nlh.nlmsg_len);
+        if (nlStep == 0) {
+            break;
+        }
+        offset += nlStep;
+    }
+
+    return ParseStatus::Continue;
+}
+
 void NetlinkSockDiag::queryFamily(std::uint8_t family,
                                   std::unordered_map<std::uint64_t, InodeCounters>& outCounters) {
     if (!ensureSocketOpen()) {
@@ -119,90 +216,10 @@ void NetlinkSockDiag::queryFamily(std::uint8_t family,
             break;
         }
 
-        const std::size_t totalBytes = static_cast<std::size_t>(received);
-        std::size_t offset = 0;
-
-        while (offset + sizeof(nlmsghdr) <= totalBytes) {
-            nlmsghdr nlh{};
-            std::memcpy(&nlh, buf.data() + offset, sizeof(nlh));
-
-            if (nlh.nlmsg_len < sizeof(nlmsghdr) || offset + nlh.nlmsg_len > totalBytes) {
-                break;
-            }
-
-            if (nlh.nlmsg_seq != expectedSeq) {
-                const std::size_t nlStep = NLMSG_ALIGN(nlh.nlmsg_len);
-                if (nlStep == 0) {
-                    break;
-                }
-                offset += nlStep;
-                continue;
-            }
-
-            if (nlh.nlmsg_type == NLMSG_DONE) {
-                return;
-            }
-            if (nlh.nlmsg_type == NLMSG_ERROR) {
-                return;
-            }
-
-            const std::size_t diagMsgOffset = offset + NLMSG_ALIGN(sizeof(nlmsghdr));
-            if (diagMsgOffset + sizeof(inet_diag_msg) <= offset + nlh.nlmsg_len) {
-                inet_diag_msg diagMsg{};
-                std::memcpy(&diagMsg, buf.data() + diagMsgOffset, sizeof(diagMsg));
-
-                if (diagMsg.idiag_inode != 0) {
-                    std::size_t rtaOffset = diagMsgOffset + NLMSG_ALIGN(sizeof(inet_diag_msg));
-                    const std::size_t msgEnd = offset + nlh.nlmsg_len;
-
-                    while (rtaOffset + sizeof(rtattr) <= msgEnd) {
-                        rtattr rta{};
-                        std::memcpy(&rta, buf.data() + rtaOffset, sizeof(rta));
-
-                        if (rta.rta_len < sizeof(rtattr) || rtaOffset + rta.rta_len > msgEnd) {
-                            break;
-                        }
-
-                        if (rta.rta_type == INET_DIAG_INFO) {
-                            const std::size_t payloadOffset =
-                                rtaOffset + RTA_ALIGN(sizeof(rtattr));
-                            const std::size_t payloadLen =
-                                static_cast<std::size_t>(rta.rta_len) - RTA_ALIGN(sizeof(rtattr));
-                            constexpr std::size_t needed =
-                                offsetof(tcp_info, tcpi_bytes_sent) +
-                                sizeof(tcp_info::tcpi_bytes_sent);
-
-                            if (payloadLen >= needed) {
-                                tcp_info info{};
-                                const std::size_t copyBytes = std::min(payloadLen, sizeof(info));
-                                std::memcpy(&info, buf.data() + payloadOffset, copyBytes);
-
-                                const std::uint64_t tx = (info.tcpi_bytes_sent > 0)
-                                    ? static_cast<std::uint64_t>(info.tcpi_bytes_sent)
-                                    : static_cast<std::uint64_t>(info.tcpi_bytes_acked);
-                                const std::uint64_t rx =
-                                    static_cast<std::uint64_t>(info.tcpi_bytes_received);
-
-                                auto& slot = outCounters[static_cast<std::uint64_t>(diagMsg.idiag_inode)];
-                                slot.rxBytes = std::max(slot.rxBytes, rx);
-                                slot.txBytes = std::max(slot.txBytes, tx);
-                            }
-                        }
-
-                        const std::size_t step = RTA_ALIGN(rta.rta_len);
-                        if (step == 0) {
-                            break;
-                        }
-                        rtaOffset += step;
-                    }
-                }
-            }
-
-            const std::size_t nlStep = NLMSG_ALIGN(nlh.nlmsg_len);
-            if (nlStep == 0) {
-                break;
-            }
-            offset += nlStep;
+        const ParseStatus status = parseNetlinkBuffer(
+            buf.data(), static_cast<std::size_t>(received), expectedSeq, outCounters);
+        if (status == ParseStatus::Done || status == ParseStatus::Error) {
+            return;
         }
     }
 }
