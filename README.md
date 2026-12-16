@@ -121,8 +121,6 @@ BUILDDIR=/tmp/sightproc-build makepkg -si
 
 ### Build from Source (CMake + Ninja)
 
-### Build from Source (CMake + Ninja)
-
 SightProc requires a C++20 compiler (such as G++ or Clang++), CMake (`>= 3.22`), Ninja, and Qt 6 (`>= 6.4`, `Qt6::Widgets` + `Qt6::Svg`; `Qt6::Test` if running tests). Qt 6.4–6.9 and Qt 6.10+ are both supported automatically with no extra flags.
 
 Install dependencies on Arch Linux:
