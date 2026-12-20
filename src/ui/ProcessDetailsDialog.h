@@ -8,6 +8,7 @@
 
 #include <cstdint>
 
+class QCheckBox;
 class QFormLayout;
 class QLabel;
 class QLineEdit;
@@ -40,7 +41,9 @@ private:
     void populateStatusTab();
     void populateEnvironTab();
     void populateFdTab();
+    void populateLibrariesTab();
     void filterEnvironTable(const QString& text);
+    void filterLibrariesTable();
 
     ProcessInfo m_info;
     QTabWidget* m_tabs{nullptr};
@@ -51,6 +54,15 @@ private:
     QLineEdit* m_envSearch{nullptr};
     QTableWidget* m_envTable{nullptr};
     QTableWidget* m_fdTable{nullptr};
+    QLineEdit* m_libSearch{nullptr};
+    QCheckBox* m_libDeletedOnlyCheck{nullptr};
+    QLabel* m_libCountLabel{nullptr};
+    QLabel* m_libStatusLabel{nullptr};
+    QTableWidget* m_libTable{nullptr};
+    int m_librariesTabIndex{-1};
+    bool m_librariesLoaded{false};
+    int m_totalLibraries{0};
+    int m_deletedLibraries{0};
     QPushButton* m_refreshBtn{nullptr};
     QPushButton* m_closeBtn{nullptr};
 };

@@ -49,6 +49,8 @@ add_library(sightproc_core STATIC
     src/core/DesktopEntryIndex.cpp
     src/core/ProcessCollector.h
     src/core/ProcessCollector.cpp
+    src/core/ProcMapsParser.h
+    src/core/ProcMapsParser.cpp
     src/core/ProcessSignalUtils.h
     src/core/ProcessSignalUtils.cpp
     src/core/ProcessWorker.h

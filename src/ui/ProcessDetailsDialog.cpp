@@ -3,9 +3,11 @@
 #include "core/AppSettings.h"
 #include "core/FormatUtils.h"
 #include "core/Lang.h"
+#include "core/ProcMapsParser.h"
 #include "widgets/ThemeUtils.h"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -138,6 +140,43 @@ void ProcessDetailsDialog::setupUi() {
                       540);
     m_tabs->addTab(m_fdTable, trText("Open Files & Sockets", "Açık Dosyalar ve Soketler"));
 
+    // 5. Kütüphaneler (.so — lazy load)
+    auto* libPage = new QWidget(m_tabs);
+    auto* libLayout = new QVBoxLayout(libPage);
+    libLayout->setContentsMargins(6, 6, 6, 6);
+    libLayout->setSpacing(6);
+
+    auto* libTopBar = new QHBoxLayout();
+    m_libSearch = new QLineEdit(libPage);
+    m_libSearch->setPlaceholderText(trText("Search libraries...", "Kütüphane ara..."));
+    m_libSearch->setClearButtonEnabled(true);
+    m_libDeletedOnlyCheck = new QCheckBox(
+        trText("Only (deleted)", "Yalnızca (deleted)"), libPage);
+    m_libCountLabel = new QLabel(libPage);
+    libTopBar->addWidget(m_libSearch, 1);
+    libTopBar->addWidget(m_libDeletedOnlyCheck);
+    libTopBar->addWidget(m_libCountLabel);
+    libLayout->addLayout(libTopBar);
+
+    m_libStatusLabel = new QLabel(libPage);
+    m_libStatusLabel->setWordWrap(true);
+    m_libStatusLabel->setVisible(false);
+    libLayout->addWidget(m_libStatusLabel);
+
+    m_libTable = new QTableWidget(libPage);
+    initReadOnlyTable(m_libTable,
+                      {trText("Library", "Kütüphane"),
+                       trText("Status", "Durum"),
+                       trText("Mapped / Segments", "Eşlenen / Segment"),
+                       trText("Path", "Tam Yol")},
+                      190,
+                      88);
+    m_libTable->setColumnWidth(2, 130);
+    m_libTable->setColumnWidth(3, 360);
+    libLayout->addWidget(m_libTable, 1);
+
+    m_librariesTabIndex = m_tabs->addTab(libPage, trText("Libraries", "Kütüphaneler"));
+
     root->addWidget(m_tabs, 1);
 
     auto* btnRow = new QHBoxLayout();
@@ -151,6 +190,13 @@ void ProcessDetailsDialog::setupUi() {
     connect(m_refreshBtn, &QPushButton::clicked, this, &ProcessDetailsDialog::refreshProcFiles);
     connect(m_closeBtn, &QPushButton::clicked, this, &QDialog::accept);
     connect(m_envSearch, &QLineEdit::textChanged, this, &ProcessDetailsDialog::filterEnvironTable);
+    connect(m_libSearch, &QLineEdit::textChanged, this, &ProcessDetailsDialog::filterLibrariesTable);
+    connect(m_libDeletedOnlyCheck, &QCheckBox::toggled, this, &ProcessDetailsDialog::filterLibrariesTable);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int idx) {
+        if (idx == m_librariesTabIndex && !m_librariesLoaded) {
+            populateLibrariesTab();
+        }
+    });
 }
 
 void ProcessDetailsDialog::updateLiveInfo(const ProcessInfo& info) {
@@ -244,6 +290,9 @@ void ProcessDetailsDialog::refreshProcFiles() {
     populateStatusTab();
     populateEnvironTab();
     populateFdTab();
+    if (m_librariesLoaded || (m_tabs && m_tabs->currentIndex() == m_librariesTabIndex)) {
+        populateLibrariesTab();
+    }
 }
 
 void ProcessDetailsDialog::populateStatusTab() {
@@ -401,6 +450,122 @@ void ProcessDetailsDialog::populateFdTab() {
         }
     }
     ::closedir(dir);
+}
+
+void ProcessDetailsDialog::populateLibrariesTab() {
+    m_librariesLoaded = true;
+    m_libTable->setRowCount(0);
+    m_totalLibraries = 0;
+    m_deletedLibraries = 0;
+
+    const ProcMapsResult res = readProcMapsLibraries(m_info.pid);
+    if (res.error != ProcMapsError::None) {
+        QString msg;
+        if (res.error == ProcMapsError::PermissionDenied) {
+            msg = trText("Permission denied (EACCES): cannot read /proc/%1/maps for this process.",
+                         "Yetki reddedildi (EACCES): bu süreç için /proc/%1/maps okunamadı.")
+                      .arg(m_info.pid);
+        } else if (res.error == ProcMapsError::ProcessNotFound) {
+            msg = trText("Process no longer exists (ENOENT): /proc/%1/maps is unavailable.",
+                         "Süreç artık mevcut değil (ENOENT): /proc/%1/maps erişilemiyor.")
+                      .arg(m_info.pid);
+        } else {
+            msg = trText("Could not read /proc/%1/maps (errno %2).",
+                         "/proc/%1/maps okunamadı (errno %2).")
+                      .arg(m_info.pid)
+                      .arg(res.errnoCode);
+        }
+        m_libStatusLabel->setText(msg);
+        m_libStatusLabel->setVisible(true);
+        m_libTable->setVisible(false);
+        m_libCountLabel->setText(QString());
+        return;
+    }
+
+    m_libStatusLabel->setVisible(false);
+    m_libTable->setVisible(true);
+    m_totalLibraries = static_cast<int>(res.libraries.size());
+
+    m_libTable->setRowCount(m_totalLibraries);
+    for (int r = 0; r < m_totalLibraries; ++r) {
+        const MappedLibraryInfo& lib = res.libraries[r];
+        if (lib.isDeleted) {
+            ++m_deletedLibraries;
+        }
+
+        auto* nameItem = new QTableWidgetItem(lib.name);
+        nameItem->setData(Qt::UserRole, lib.isDeleted);
+
+        auto* statusItem = new QTableWidgetItem(
+            lib.isDeleted ? QStringLiteral("(deleted)") : trText("Loaded", "Yüklü"));
+        statusItem->setTextAlignment(Qt::AlignCenter);
+
+        auto* sizeItem = new QTableWidgetItem(
+            QStringLiteral("%1 (%2)").arg(fmt::formatBytes(lib.mappedBytes)).arg(lib.segmentCount));
+        sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+        auto* pathItem = new QTableWidgetItem(lib.path);
+        pathItem->setToolTip(lib.isDeleted
+                                 ? QStringLiteral("%1 (deleted)").arg(lib.path)
+                                 : lib.path);
+
+        if (lib.isDeleted) {
+            QFont bf = nameItem->font();
+            bf.setBold(true);
+            nameItem->setFont(bf);
+            statusItem->setFont(bf);
+            pathItem->setFont(bf);
+        }
+
+        m_libTable->setItem(r, 0, nameItem);
+        m_libTable->setItem(r, 1, statusItem);
+        m_libTable->setItem(r, 2, sizeItem);
+        m_libTable->setItem(r, 3, pathItem);
+    }
+
+    filterLibrariesTable();
+}
+
+void ProcessDetailsDialog::filterLibrariesTable() {
+    if (!m_libTable || !m_libTable->isVisible()) {
+        return;
+    }
+    const QString needle = m_libSearch ? m_libSearch->text().trimmed() : QString();
+    const bool deletedOnly = m_libDeletedOnlyCheck && m_libDeletedOnlyCheck->isChecked();
+
+    int shown = 0;
+    for (int r = 0; r < m_libTable->rowCount(); ++r) {
+        const QTableWidgetItem* nameItem = m_libTable->item(r, 0);
+        const QTableWidgetItem* pathItem = m_libTable->item(r, 3);
+        const bool isDeleted = nameItem && nameItem->data(Qt::UserRole).toBool();
+        const QString name = nameItem ? nameItem->text() : QString();
+        const QString path = pathItem ? pathItem->text() : QString();
+
+        const bool matchDeleted = !deletedOnly || isDeleted;
+        const bool matchText = needle.isEmpty() ||
+            name.contains(needle, Qt::CaseInsensitive) ||
+            path.contains(needle, Qt::CaseInsensitive);
+        const bool visible = matchDeleted && matchText;
+        m_libTable->setRowHidden(r, !visible);
+        if (visible) {
+            ++shown;
+        }
+    }
+
+    if (m_libCountLabel) {
+        if (shown == m_totalLibraries) {
+            m_libCountLabel->setText(
+                trText("%1 libraries (%2 deleted)", "%1 kütüphane (%2 silinmiş)")
+                    .arg(m_totalLibraries)
+                    .arg(m_deletedLibraries));
+        } else {
+            m_libCountLabel->setText(
+                trText("%1 / %2 libraries (%3 deleted)", "%1 / %2 kütüphane (%3 silinmiş)")
+                    .arg(shown)
+                    .arg(m_totalLibraries)
+                    .arg(m_deletedLibraries));
+        }
+    }
 }
 
 } // namespace sysmon

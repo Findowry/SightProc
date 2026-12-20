@@ -1,3 +1,4 @@
+#include "core/ProcMapsParser.h"
 #include "core/ProcessCollector.h"
 
 #include <QTest>
@@ -287,6 +288,63 @@ private slots:
         const auto res = ProcessCollector::evaluateProcessDrmFdinfos({sample}, 1.0, prev, next);
         QVERIFY(!res.hasGpuMetrics);
         QVERIFY(next.empty());
+    }
+
+    void procMapsDeduplicateAndFilterSharedObjects() {
+        const std::string maps =
+            "555555554000-555555556000 r-xp 00000000 08:02 100  /usr/bin/sightproc\n"
+            "555555558000-555555579000 rw-p 00000000 00:00 0    [heap]\n"
+            "7f0000100000-7f0000110000 r--p 00000000 08:02 200  /usr/lib/libQt6Widgets.so.6.10.0\n"
+            "7f0000110000-7f0000150000 r-xp 00010000 08:02 200  /usr/lib/libQt6Widgets.so.6.10.0\n"
+            "7f0000150000-7f0000160000 r--p 00050000 08:02 200  /usr/lib/libQt6Widgets.so.6.10.0\n"
+            "7f0000160000-7f0000164000 rw-p 00060000 08:02 200  /usr/lib/libQt6Widgets.so.6.10.0\n"
+            "7f0000200000-7f0000208000 rw-p 00000000 00:00 0\n"
+            "7ffffffde000-7ffffffff000 rw-p 00000000 00:00 0    [stack]\n";
+
+        const auto libs = parseProcMapsLibraries(maps);
+        QCOMPARE(libs.size(), 1);
+        QCOMPARE(libs[0].name, QStringLiteral("libQt6Widgets.so.6.10.0"));
+        QCOMPARE(libs[0].path, QStringLiteral("/usr/lib/libQt6Widgets.so.6.10.0"));
+        QCOMPARE(libs[0].segmentCount, 4);
+        // 0x10000 + 0x40000 + 0x10000 + 0x4000 = 0x64000 = 409600 bytes
+        QCOMPARE(libs[0].mappedBytes, std::uint64_t{0x64000});
+        QVERIFY(!libs[0].isDeleted);
+    }
+
+    void procMapsDeletedLibraryDetection() {
+        const std::string maps =
+            "7f1000000000-7f1000010000 r-xp 00000000 08:02 301  /usr/lib/libfoo.so.1 (deleted)\n"
+            "7f1000010000-7f1000012000 rw-p 00010000 08:02 301  /usr/lib/libfoo.so.1 (deleted)\n"
+            "7f1000020000-7f1000024000 r-xp 00000000 08:02 302  /usr/lib/libbar.so (deleted)\n"
+            "7f1000030000-7f1000032000 r-xp 00000000 08:02 303  /usr/lib/libok.so.2\n";
+
+        const auto libs = parseProcMapsLibraries(maps);
+        QCOMPARE(libs.size(), 3);
+
+        bool foundFoo = false;
+        bool foundBar = false;
+        bool foundOk = false;
+        for (const auto& lib : libs) {
+            if (lib.path == QStringLiteral("/usr/lib/libfoo.so.1")) {
+                foundFoo = true;
+                QVERIFY(lib.isDeleted);
+                QCOMPARE(lib.name, QStringLiteral("libfoo.so.1"));
+                QCOMPARE(lib.segmentCount, 2);
+                QCOMPARE(lib.mappedBytes, std::uint64_t{0x12000});
+            } else if (lib.path == QStringLiteral("/usr/lib/libbar.so")) {
+                foundBar = true;
+                QVERIFY(lib.isDeleted);
+                QCOMPARE(lib.name, QStringLiteral("libbar.so"));
+                QCOMPARE(lib.segmentCount, 1);
+                QCOMPARE(lib.mappedBytes, std::uint64_t{0x4000});
+            } else if (lib.path == QStringLiteral("/usr/lib/libok.so.2")) {
+                foundOk = true;
+                QVERIFY(!lib.isDeleted);
+            }
+        }
+        QVERIFY(foundFoo);
+        QVERIFY(foundBar);
+        QVERIFY(foundOk);
     }
 };
 

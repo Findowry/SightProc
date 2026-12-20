@@ -67,7 +67,7 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
   - Reads `/proc` across the full system process table with a one-click **Tree View** toggle button (synced with **View → Process Tree View**) for expandable PPID tree hierarchy (`ProcessTreeModel`) or flat list view, desktop icon resolution, and full binary/script name restoration beyond Linux's 15-byte `comm` limit.
   - Uses hybrid incremental model updates (`beginInsertRows`, `beginRemoveRows`, `dataChanged`) to avoid full table resets on routine process churn, falling back safely to a reset on mode switches, PID reuse, or reparenting.
   - Full process control via context menu: all standard POSIX/Linux signals (1–31), custom `nice` priority (`-20..19`), and `pkexec` elevation when needed—protected against PID reuse using `pidfd_open`/`pidfd_send_signal` and `/proc/[pid]/stat` `starttime` verification.
-  - Includes live search, quick filters, and a **Details...** dialog exposing `/proc` memory breakdowns, environment variables, open file descriptors/sockets, and more.
+  - Includes live search, quick filters, and a **Details...** dialog exposing `/proc` memory breakdowns, environment variables, open file descriptors/sockets, and lazy-loaded `.so` shared libraries (from `/proc/<pid>/maps`) with `(deleted)` library detection.
 
 - **Services Tab**
   - Lists `systemd` system and user service units via `systemctl`, supports start/stop/restart/reload/enable/disable actions with status filters and displays `journalctl` output for the selected unit also with live follow support. sorry, it's systemd only.
