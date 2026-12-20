@@ -17,6 +17,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QSortFilterProxyModel>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <csignal>
 #include <cstring>
+#include <unistd.h>
 
 namespace sysmon {
 
@@ -141,7 +143,22 @@ void ApplicationsTab::changeEvent(QEvent* event) {
 }
 
 void ApplicationsTab::onProcessSnapshot(const ProcessSnapshot& snapshot) {
-    m_model->updateApplications(snapshot.applications);
+    const int selfPid = static_cast<int>(::getpid());
+    QVector<ApplicationInfo> filtered;
+    filtered.reserve(snapshot.applications.size());
+    for (ApplicationInfo app : snapshot.applications) {
+        app.pids.removeAll(selfPid);
+        app.instances.erase(
+            std::remove_if(app.instances.begin(), app.instances.end(),
+                           [selfPid](const ProcessInstanceRef& ref) {
+                               return ref.pid == selfPid;
+                           }),
+            app.instances.end());
+        if (!app.pids.isEmpty() || !app.instances.isEmpty()) {
+            filtered.push_back(std::move(app));
+        }
+    }
+    m_model->updateApplications(filtered);
     updateCountLabel();
 }
 
@@ -180,26 +197,34 @@ void ApplicationsTab::onContextMenuRequested(const QPoint& pos) {
     }
     const ApplicationInfo app = *appPtr;
 
-    QMenu menu(this);
-    QAction* closeAct = menu.addAction(
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QPointer<ApplicationsTab> self(this);
+
+    QAction* closeAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("window-close")),
         trText("Close Application (SIGTERM)", "Uygulamayı Kapat (SIGTERM)"));
-    QAction* killAct = menu.addAction(
+    QAction* killAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("edit-delete")),
         trText("Force Quit (SIGKILL)", "Zorla Sonlandır (SIGKILL)"));
-    menu.addSeparator();
-    QAction* showProcsAct = menu.addAction(
+    menu->addSeparator();
+    QAction* showProcsAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("system-run")),
         trText("Show Child Processes in \"Processes\" Tab",
                "Alt Süreçleri \"Süreçler\" Sekmesinde Göster"));
 
-    connect(closeAct, &QAction::triggered, this, [this, app]() {
-        sendSignalToApplication(app, SIGTERM);
+    connect(closeAct, &QAction::triggered, this, [self, app]() {
+        if (self) {
+            self->sendSignalToApplication(app, SIGTERM);
+        }
     });
-    connect(killAct, &QAction::triggered, this, [this, app]() {
+    connect(killAct, &QAction::triggered, this, [self, app]() {
+        if (!self) {
+            return;
+        }
         if (AppSettings::instance().confirmSigkill()) {
             const auto reply = QMessageBox::warning(
-                this,
+                self,
                 trText("Force Quit Application", "Uygulamayı Zorla Sonlandır"),
                 trText("Send SIGKILL to all %1 processes belonging to %2?\nUnsaved data may be lost.",
                        "%2 uygulamasına ait %1 sürecin tamamına SIGKILL gönderilsin mi?\nKaydedilmemiş veriler kaybolabilir.")
@@ -207,25 +232,31 @@ void ApplicationsTab::onContextMenuRequested(const QPoint& pos) {
                     .arg(app.name),
                 QMessageBox::Yes | QMessageBox::No,
                 QMessageBox::No);
-            if (reply != QMessageBox::Yes) {
+            if (reply != QMessageBox::Yes || !self) {
                 return;
             }
         }
-        sendSignalToApplication(app, SIGKILL);
+        self->sendSignalToApplication(app, SIGKILL);
     });
-    connect(showProcsAct, &QAction::triggered, this, [this, app]() {
-        emit showApplicationProcessesRequested(app.name, app.pids);
+    connect(showProcsAct, &QAction::triggered, this, [self, app]() {
+        if (self) {
+            emit self->showApplicationProcessesRequested(app.name, app.pids);
+        }
     });
 
-    menu.exec(m_tableView->viewport()->mapToGlobal(pos));
+    menu->popup(m_tableView->viewport()->mapToGlobal(pos));
 }
 
 void ApplicationsTab::sendSignalToApplication(const ApplicationInfo& app, int sig) {
+    const int selfPid = static_cast<int>(::getpid());
     int lastErr = 0;
     int failCount = 0;
     int reusedCount = 0;
 
     for (const ProcessInstanceRef& inst : app.instances) {
+        if (inst.pid == selfPid) {
+            continue;
+        }
         int err = 0;
         const proc::SignalResult res =
             proc::sendSignalSafe(inst.pid, inst.startTimeTicks, sig, &err);

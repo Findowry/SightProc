@@ -340,9 +340,12 @@ void MainWindow::shutdownWorkers() {
     }
 
     if (m_telemetryWorker) {
+        m_telemetryWorker->requestStop();
+        QObject::disconnect(m_telemetryWorker.data(), nullptr, m_performanceTab, nullptr);
+        QObject::disconnect(m_telemetryWorker.data(), nullptr, this, nullptr);
         if (m_telemetryThread.isRunning()) {
             QMetaObject::invokeMethod(m_telemetryWorker.data(), &TelemetryWorker::stop,
-                                      Qt::BlockingQueuedConnection);
+                                      Qt::QueuedConnection);
             m_telemetryThread.quit();
             m_telemetryThread.wait();
         } else {
@@ -352,9 +355,12 @@ void MainWindow::shutdownWorkers() {
     }
 
     if (m_processWorker) {
+        m_processWorker->requestStop();
+        QObject::disconnect(m_processWorker.data(), nullptr, m_applicationsTab, nullptr);
+        QObject::disconnect(m_processWorker.data(), nullptr, m_processesTab, nullptr);
         if (m_processThread.isRunning()) {
             QMetaObject::invokeMethod(m_processWorker.data(), &ProcessWorker::stop,
-                                      Qt::BlockingQueuedConnection);
+                                      Qt::QueuedConnection);
             m_processThread.quit();
             m_processThread.wait();
         } else {

@@ -6,6 +6,7 @@
 
 #include <QObject>
 
+#include <atomic>
 #include <chrono>
 
 class QTimer;
@@ -21,6 +22,8 @@ class ProcessWorker : public QObject {
 public:
     explicit ProcessWorker(NvmlBridge& nvml, QObject* parent = nullptr);
     ~ProcessWorker() override;
+
+    void requestStop() noexcept;
 
 public slots:
     void start();
@@ -42,7 +45,7 @@ private:
     QTimer* m_timer{nullptr};
     int m_intervalMs{1500};
     bool m_paused{false};
-    bool m_stopped{false};
+    std::atomic<bool> m_stopped{false};
     bool m_probeSleepingGpus{false};
     bool m_warmupPending{true};
     std::chrono::steady_clock::time_point m_lastTick{};

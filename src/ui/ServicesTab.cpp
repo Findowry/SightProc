@@ -20,6 +20,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
@@ -374,11 +375,16 @@ void ServicesTab::onContextMenuRequested(const QPoint& pos) {
     const QString unit = s->unitName;
     const ServiceScope scope = currentScope();
 
-    QMenu menu(this);
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QPointer<ServicesTab> self(this);
+
     auto addCmd = [&](const QString& label, const QString& verb) {
-        QAction* act = menu.addAction(label);
-        connect(act, &QAction::triggered, this, [this, scope, unit, verb]() {
-            m_controller->performAction(scope, unit, verb);
+        QAction* act = menu->addAction(label);
+        connect(act, &QAction::triggered, this, [self, scope, unit, verb]() {
+            if (self && self->m_controller) {
+                self->m_controller->performAction(scope, unit, verb);
+            }
         });
     };
 
@@ -386,16 +392,16 @@ void ServicesTab::onContextMenuRequested(const QPoint& pos) {
     addCmd(trText("Stop", "Durdur"), QStringLiteral("stop"));
     addCmd(trText("Restart", "Yeniden Başlat"), QStringLiteral("restart"));
     addCmd(trText("Reload", "Yeniden Yükle"), QStringLiteral("reload"));
-    menu.addSeparator();
+    menu->addSeparator();
     addCmd(trText("Enable at Boot", "Açılışta Etkinleştir"), QStringLiteral("enable"));
     addCmd(trText("Disable at Boot", "Açılışta Devre Dışı Bırak"), QStringLiteral("disable"));
-    menu.addSeparator();
-    QAction* copyAct = menu.addAction(trText("Copy Unit Name", "Birim Adını Kopyala"));
+    menu->addSeparator();
+    QAction* copyAct = menu->addAction(trText("Copy Unit Name", "Birim Adını Kopyala"));
     connect(copyAct, &QAction::triggered, this, [unit]() {
         QApplication::clipboard()->setText(unit);
     });
 
-    menu.exec(m_tableView->viewport()->mapToGlobal(pos));
+    menu->popup(m_tableView->viewport()->mapToGlobal(pos));
 }
 
 } // namespace sysmon

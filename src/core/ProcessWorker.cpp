@@ -14,26 +14,32 @@ ProcessWorker::~ProcessWorker() {
     stop();
 }
 
+void ProcessWorker::requestStop() noexcept {
+    m_stopped.store(true, std::memory_order_release);
+}
+
 void ProcessWorker::start() {
-    if (m_timer) {
+    if (m_timer || m_stopped.load(std::memory_order_acquire)) {
         return;
     }
-    m_stopped = false;
     m_warmupPending = true;
 
     m_timer = new QTimer(this);
     connect(m_timer, &QTimer::timeout, this, &ProcessWorker::onTimerTick);
 
     m_collector.initialize();
+    if (m_stopped.load(std::memory_order_acquire)) {
+        return;
+    }
     collectAndEmit();
 
-    if (!m_paused && !m_stopped) {
+    if (!m_paused && !m_stopped.load(std::memory_order_acquire)) {
         m_timer->start(400);
     }
 }
 
 void ProcessWorker::stop() {
-    m_stopped = true;
+    m_stopped.store(true, std::memory_order_release);
     if (m_timer) {
         m_timer->stop();
     }
@@ -49,7 +55,7 @@ void ProcessWorker::setIntervalMs(int ms) {
 void ProcessWorker::setPaused(bool paused) {
     const bool wasPaused = m_paused;
     m_paused = paused;
-    if (!m_timer || m_stopped) {
+    if (!m_timer || m_stopped.load(std::memory_order_acquire)) {
         return;
     }
     if (paused) {
@@ -72,7 +78,7 @@ void ProcessWorker::setProbeSleepingGpus(bool enable) {
 }
 
 void ProcessWorker::onTimerTick() {
-    if (m_stopped || m_paused) {
+    if (m_stopped.load(std::memory_order_acquire) || m_paused) {
         return;
     }
     if (m_warmupPending) {
@@ -85,6 +91,9 @@ void ProcessWorker::onTimerTick() {
 }
 
 void ProcessWorker::collectAndEmit() {
+    if (m_stopped.load(std::memory_order_acquire)) {
+        return;
+    }
     const auto now = std::chrono::steady_clock::now();
     double elapsedSec = 1.5;
     if (m_hasTick) {
@@ -95,7 +104,9 @@ void ProcessWorker::collectAndEmit() {
     m_hasTick = true;
 
     const ProcessSnapshot snap = m_collector.collect(elapsedSec, m_probeSleepingGpus);
-    emit snapshotReady(snap);
+    if (!m_stopped.load(std::memory_order_acquire)) {
+        emit snapshotReady(snap);
+    }
 }
 
 } // namespace sysmon

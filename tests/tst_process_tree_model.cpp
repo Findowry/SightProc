@@ -1,5 +1,6 @@
 #include "core/Lang.h"
 #include "models/ApplicationTableModel.h"
+#include "models/DeviceListModel.h"
 #include "models/ProcessFilterProxyModel.h"
 #include "models/ProcessTreeModel.h"
 
@@ -257,6 +258,37 @@ private slots:
         QVERIFY(appModel.headerData(ApplicationTableModel::ColMemoryPrivate, Qt::Horizontal, Qt::ToolTipRole)
                     .toString()
                     .contains(QStringLiteral("RSS - Paylaşılan")));
+        setCurrentLanguage(Language::English);
+    }
+
+    void deviceListModelRetranslatePreservesLiveHistory() {
+        setCurrentLanguage(Language::English);
+        DeviceListModel devModel;
+        QAbstractItemModelTester tester(
+            &devModel, QAbstractItemModelTester::FailureReportingMode::Fatal);
+
+        SystemTelemetrySnapshot snap;
+        snap.cpu.totalUsagePercent = 37.5;
+        snap.cpu.avgFreqMHz = 2800.0;
+        snap.memory.usedBytes = 8ULL * 1073741824ULL;
+        snap.memory.totalBytes = 16ULL * 1073741824ULL;
+        snap.memory.usagePercent = 50.0;
+
+        devModel.updateFromSnapshot(snap);
+        QCOMPARE(devModel.rowCount(), 2);
+        const DeviceEntry* cpuBefore = devModel.entryAt(0);
+        QVERIFY(cpuBefore != nullptr);
+        QCOMPARE(cpuBefore->title, QStringLiteral("CPU"));
+        QCOMPARE(cpuBefore->primaryHistory.size(), std::size_t{1});
+
+        // Retranslate to Turkish must update localized title without pushing a duplicate sample
+        setCurrentLanguage(Language::Turkish);
+        devModel.retranslate();
+        const DeviceEntry* cpuAfter = devModel.entryAt(0);
+        QVERIFY(cpuAfter != nullptr);
+        QCOMPARE(cpuAfter->title, QStringLiteral("İşlemci (CPU)"));
+        QCOMPARE(cpuAfter->primaryHistory.size(), std::size_t{1});
+        QCOMPARE(cpuAfter->primaryHistory.latest(), 37.5);
         setCurrentLanguage(Language::English);
     }
 };

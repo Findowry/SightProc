@@ -15,11 +15,14 @@ TelemetryWorker::~TelemetryWorker() {
     stop();
 }
 
+void TelemetryWorker::requestStop() noexcept {
+    m_stopped.store(true, std::memory_order_release);
+}
+
 void TelemetryWorker::start() {
-    if (m_timer) {
+    if (m_timer || m_stopped.load(std::memory_order_acquire)) {
         return;
     }
-    m_stopped = false;
     m_warmupPending = true;
 
     m_timer = new QTimer(this);
@@ -27,16 +30,19 @@ void TelemetryWorker::start() {
     connect(m_timer, &QTimer::timeout, this, &TelemetryWorker::onTimerTick);
 
     m_cpuCollector.initStaticMetadata();
+    if (m_stopped.load(std::memory_order_acquire)) {
+        return;
+    }
     collectAndEmit();
 
-    if (!m_paused && !m_stopped) {
+    if (!m_paused && !m_stopped.load(std::memory_order_acquire)) {
         // İlk delta değerlerinin hemen anlamlı görünmesi için 300 ms ısınma adımı
         m_timer->start(300);
     }
 }
 
 void TelemetryWorker::stop() {
-    m_stopped = true;
+    m_stopped.store(true, std::memory_order_release);
     if (m_timer) {
         m_timer->stop();
     }
@@ -52,7 +58,7 @@ void TelemetryWorker::setIntervalMs(int ms) {
 void TelemetryWorker::setPaused(bool paused) {
     const bool wasPaused = m_paused;
     m_paused = paused;
-    if (!m_timer || m_stopped) {
+    if (!m_timer || m_stopped.load(std::memory_order_acquire)) {
         return;
     }
     if (paused) {
@@ -85,7 +91,7 @@ void TelemetryWorker::setProbeSleepingGpus(bool enable) {
 }
 
 void TelemetryWorker::onTimerTick() {
-    if (m_stopped || m_paused) {
+    if (m_stopped.load(std::memory_order_acquire) || m_paused) {
         return;
     }
     if (m_warmupPending) {
@@ -98,6 +104,9 @@ void TelemetryWorker::onTimerTick() {
 }
 
 void TelemetryWorker::collectAndEmit() {
+    if (m_stopped.load(std::memory_order_acquire)) {
+        return;
+    }
     const auto now = std::chrono::steady_clock::now();
     double elapsedSec = 1.0;
     if (m_hasTick) {
@@ -121,7 +130,9 @@ void TelemetryWorker::collectAndEmit() {
     snapshot.gpus = m_gpuCollector.collect(elapsedSec, m_probeSleepingGpus);
     snapshot.batteries = m_batteryCollector.collect();
 
-    emit snapshotReady(snapshot);
+    if (!m_stopped.load(std::memory_order_acquire)) {
+        emit snapshotReady(snapshot);
+    }
 }
 
 } // namespace sysmon

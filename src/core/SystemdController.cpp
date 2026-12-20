@@ -6,9 +6,11 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QStringDecoder>
 #include <QTimer>
 
 #include <algorithm>
+#include <memory>
 #include <unistd.h>
 
 namespace sysmon {
@@ -101,19 +103,48 @@ QVector<ServiceInfo> SystemdController::parseUnitFilesOutput(const QString& outp
     return list;
 }
 
+void SystemdController::retireProcessAsync(QPointer<QProcess>& proc, bool forceKill) {
+    if (!proc) {
+        return;
+    }
+    QPointer<QProcess> oldProc = proc;
+    proc = nullptr;
+
+    oldProc->disconnect();
+    if (oldProc->state() == QProcess::NotRunning) {
+        oldProc->deleteLater();
+        return;
+    }
+
+    m_stoppingProcs.erase(
+        std::remove_if(m_stoppingProcs.begin(), m_stoppingProcs.end(),
+                       [](const QPointer<QProcess>& p) { return p.isNull(); }),
+        m_stoppingProcs.end());
+    m_stoppingProcs.push_back(oldProc);
+
+    connect(oldProc, &QProcess::finished, oldProc, &QObject::deleteLater);
+    connect(oldProc, &QProcess::errorOccurred, oldProc,
+            [oldProc](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart && oldProc) {
+                    oldProc->deleteLater();
+                }
+            });
+
+    if (forceKill) {
+        oldProc->kill();
+    } else {
+        oldProc->terminate();
+        QTimer::singleShot(300, oldProc, [oldProc]() {
+            if (oldProc && oldProc->state() != QProcess::NotRunning) {
+                oldProc->kill();
+            }
+        });
+    }
+}
+
 void SystemdController::refreshUnits(ServiceScope scope) {
-    if (m_unitsProc) {
-        m_unitsProc->disconnect();
-        m_unitsProc->kill();
-        m_unitsProc->deleteLater();
-        m_unitsProc = nullptr;
-    }
-    if (m_unitFilesProc) {
-        m_unitFilesProc->disconnect();
-        m_unitFilesProc->kill();
-        m_unitFilesProc->deleteLater();
-        m_unitFilesProc = nullptr;
-    }
+    retireProcessAsync(m_unitsProc, true);
+    retireProcessAsync(m_unitFilesProc, true);
 
     const std::uint64_t gen = ++m_refreshGen;
     m_pending = PendingRefresh{};
@@ -366,23 +397,25 @@ void SystemdController::fetchLogs(ServiceScope scope,
         args << QStringLiteral("-f");
     }
 
+    auto stdoutDecoder = std::make_shared<QStringDecoder>(QStringDecoder::Utf8);
+
     connect(m_logProc, &QProcess::readyReadStandardOutput,
-            this, [this, proc = m_logProc]() {
+            this, [this, proc = m_logProc, stdoutDecoder]() {
                 if (!proc) {
                     return;
                 }
-                const QString chunk = QString::fromUtf8(proc->readAllStandardOutput());
+                const QString chunk = stdoutDecoder->decode(proc->readAllStandardOutput());
                 if (!chunk.isEmpty()) {
                     emit logsAppended(chunk);
                 }
             });
 
     connect(m_logProc, &QProcess::finished,
-            this, [this, proc = m_logProc, follow](int exitCode, QProcess::ExitStatus) {
+            this, [this, proc = m_logProc, follow, stdoutDecoder](int exitCode, QProcess::ExitStatus) {
                 if (!proc) {
                     return;
                 }
-                const QString remaining = QString::fromUtf8(proc->readAllStandardOutput());
+                const QString remaining = stdoutDecoder->decode(proc->readAllStandardOutput());
                 if (!remaining.isEmpty()) {
                     emit logsAppended(remaining);
                 }
@@ -420,42 +453,11 @@ void SystemdController::fetchLogs(ServiceScope scope,
 }
 
 void SystemdController::stopLogs() {
-    if (!m_logProc) {
-        return;
-    }
-    QPointer<QProcess> oldProc = m_logProc;
-    m_logProc = nullptr;
-
-    oldProc->disconnect();
-    if (oldProc->state() == QProcess::NotRunning) {
-        oldProc->deleteLater();
-        return;
-    }
-
-    m_stoppingProcs.erase(
-        std::remove_if(m_stoppingProcs.begin(), m_stoppingProcs.end(),
-                       [](const QPointer<QProcess>& p) { return p.isNull(); }),
-        m_stoppingProcs.end());
-    m_stoppingProcs.push_back(oldProc);
-
-    connect(oldProc, &QProcess::finished, oldProc, &QObject::deleteLater);
-    connect(oldProc, &QProcess::errorOccurred, oldProc,
-            [oldProc](QProcess::ProcessError error) {
-                if (error == QProcess::FailedToStart && oldProc) {
-                    oldProc->deleteLater();
-                }
-            });
-
-    oldProc->terminate();
-    QTimer::singleShot(300, oldProc, [oldProc]() {
-        if (oldProc && oldProc->state() != QProcess::NotRunning) {
-            oldProc->kill();
-        }
-    });
+    retireProcessAsync(m_logProc, false);
 }
 
 void SystemdController::stopAll() {
-    auto terminateAsync = [](QPointer<QProcess>& proc, bool forceKill) {
+    auto reapOnShutdown = [](QPointer<QProcess>& proc, bool forceKill) {
         if (!proc) {
             return;
         }
@@ -463,23 +465,28 @@ void SystemdController::stopAll() {
         if (proc->state() != QProcess::NotRunning) {
             if (forceKill) {
                 proc->kill();
+                proc->waitForFinished(150);
             } else {
                 proc->terminate();
+                if (!proc->waitForFinished(150) && proc->state() != QProcess::NotRunning) {
+                    proc->kill();
+                    proc->waitForFinished(100);
+                }
             }
         }
         proc->deleteLater();
         proc = nullptr;
     };
 
-    terminateAsync(m_unitsProc, true);
-    terminateAsync(m_unitFilesProc, true);
-    terminateAsync(m_logProc, true);
+    reapOnShutdown(m_unitsProc, true);
+    reapOnShutdown(m_unitFilesProc, true);
+    reapOnShutdown(m_logProc, true);
     for (QPointer<QProcess>& p : m_stoppingProcs) {
-        terminateAsync(p, true);
+        reapOnShutdown(p, true);
     }
     m_stoppingProcs.clear();
     for (QPointer<QProcess>& p : m_actionProcs) {
-        terminateAsync(p, false);
+        reapOnShutdown(p, false);
     }
     m_actionProcs.clear();
 }

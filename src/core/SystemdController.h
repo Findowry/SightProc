@@ -47,6 +47,7 @@ signals:
     void logsAppended(const QString& chunk);
 
 private:
+    void retireProcessAsync(QPointer<QProcess>& proc, bool forceKill);
     void finalizeRefresh(std::uint64_t gen);
 
     struct PendingRefresh {

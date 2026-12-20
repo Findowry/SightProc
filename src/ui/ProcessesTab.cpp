@@ -547,27 +547,40 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
 
     m_contextMenuOpen = true;
 
-    QMenu menu(this);
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QPointer<ProcessesTab> self(this);
 
-    QAction* detailsAct = menu.addAction(
+    connect(menu, &QMenu::aboutToHide, this, [self]() {
+        if (!self) {
+            return;
+        }
+        self->m_contextMenuOpen = false;
+        if (self->m_hasPendingSnapshot && !self->m_headerDragging) {
+            self->m_hasPendingSnapshot = false;
+            self->onProcessSnapshot(self->m_pendingSnapshot);
+        }
+    });
+
+    QAction* detailsAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("dialog-information")),
         trText("Details...", "Ayrıntılar..."));
-    menu.addSeparator();
+    menu->addSeparator();
 
-    QAction* termAct = menu.addAction(
+    QAction* termAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("process-stop")),
         trText("Terminate (SIGTERM)", "Sonlandır (SIGTERM)"));
-    QAction* killAct = menu.addAction(
+    QAction* killAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("edit-delete")),
         trText("Force Kill (SIGKILL)", "Zorla Öldür (SIGKILL)"));
-    QAction* stopAct = menu.addAction(
+    QAction* stopAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("media-playback-pause")),
         trText("Suspend (SIGSTOP)", "Duraklat (SIGSTOP)"));
-    QAction* contAct = menu.addAction(
+    QAction* contAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("media-playback-start")),
         trText("Resume (SIGCONT)", "Devam Ettir (SIGCONT)"));
 
-    QMenu* allSignalsMenu = menu.addMenu(
+    QMenu* allSignalsMenu = menu->addMenu(
         QIcon::fromTheme(QStringLiteral("system-run")),
         trText("Send Signal (All SIG...)", "Ek Sinyal Gönder (Tüm SIG...)"));
     for (const SignalDef& sd : allPosixSignals()) {
@@ -576,12 +589,15 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
             : QString::fromUtf8(sd.enDesc);
         QAction* sigAct = allSignalsMenu->addAction(
             QStringLiteral("%1 — %2").arg(QString::fromLatin1(sd.name), desc));
-        connect(sigAct, &QAction::triggered, this, [this, proc, sd]() {
+        connect(sigAct, &QAction::triggered, this, [self, proc, sd]() {
+            if (!self) {
+                return;
+            }
             const int selfPid = static_cast<int>(::getpid());
             if (sd.destructive && AppSettings::instance().confirmSigkill() &&
                 proc.pid != 1 && proc.pid != selfPid) {
                 const auto reply = QMessageBox::warning(
-                    this,
+                    self,
                     trText("Send Destructive Signal", "Yıkıcı Sinyal Gönder"),
                     trText("Send %1 to %2 (PID %3)?\nThis may terminate the process immediately.",
                            "%2 (PID %3) sürecine %1 gönderilsin mi?\nSüreç hemen sonlanabilir.")
@@ -589,18 +605,18 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
                         .arg(proc.pid),
                     QMessageBox::Yes | QMessageBox::No,
                     QMessageBox::No);
-                if (reply != QMessageBox::Yes) {
+                if (reply != QMessageBox::Yes || !self) {
                     return;
                 }
             }
-            sendSignalToProcess(
+            self->sendSignalToProcess(
                 proc.pid, proc.startTimeTicks, proc.name, sd.sig, QString::fromLatin1(sd.name));
         });
     }
 
-    menu.addSeparator();
+    menu->addSeparator();
 
-    QMenu* niceMenu = menu.addMenu(
+    QMenu* niceMenu = menu->addMenu(
         trText("Change Priority (nice: %1)", "Öncelik Değiştir (nice: %1)").arg(proc.niceValue));
     struct NicePreset {
         const char* enLabel;
@@ -618,44 +634,61 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
         QAction* act = niceMenu->addAction(trText(p.enLabel, p.trLabel));
         act->setCheckable(true);
         act->setChecked(proc.niceValue == p.value);
-        connect(act, &QAction::triggered, this, [this, proc, val = p.value]() {
-            setProcessNice(proc.pid, proc.startTimeTicks, proc.name, val);
+        connect(act, &QAction::triggered, this, [self, proc, val = p.value]() {
+            if (!self) {
+                return;
+            }
+            self->setProcessNice(proc.pid, proc.startTimeTicks, proc.name, val);
         });
     }
     niceMenu->addSeparator();
     QAction* customNiceAct = niceMenu->addAction(
         trText("Custom Value (-20..19)...", "Özel Değer (-20..19)..."));
 
-    menu.addSeparator();
-    QAction* copyPidAct = menu.addAction(trText("Copy PID", "PID Kopyala"));
-    QAction* copyCmdAct = menu.addAction(trText("Copy Command Line", "Komut Satırını Kopyala"));
+    menu->addSeparator();
+    QAction* copyPidAct = menu->addAction(trText("Copy PID", "PID Kopyala"));
+    QAction* copyCmdAct = menu->addAction(trText("Copy Command Line", "Komut Satırını Kopyala"));
 
     if (m_model->treeMode()) {
-        menu.addSeparator();
-        QAction* expBranchAct = menu.addAction(trText("Expand Branch", "Dalı Genişlet"));
-        QAction* expAllAct = menu.addAction(trText("Expand All", "Tümünü Genişlet"));
-        QAction* colAllAct = menu.addAction(trText("Collapse All", "Tümünü Daralt"));
-        connect(expBranchAct, &QAction::triggered, this, [this, clickedIdx]() {
-            if (clickedIdx.isValid()) {
-                m_treeView->expandRecursively(clickedIdx);
+        menu->addSeparator();
+        QAction* expBranchAct = menu->addAction(trText("Expand Branch", "Dalı Genişlet"));
+        QAction* expAllAct = menu->addAction(trText("Expand All", "Tümünü Genişlet"));
+        QAction* colAllAct = menu->addAction(trText("Collapse All", "Tümünü Daralt"));
+        connect(expBranchAct, &QAction::triggered, this, [self, pid = proc.pid]() {
+            if (!self) {
+                return;
+            }
+            const QModelIndex srcIdx = self->m_model->indexForPid(pid);
+            if (srcIdx.isValid()) {
+                const QModelIndex proxyIdx = self->m_proxy->mapFromSource(srcIdx);
+                if (proxyIdx.isValid()) {
+                    self->m_treeView->expandRecursively(proxyIdx);
+                }
             }
         });
         connect(expAllAct, &QAction::triggered, this, &ProcessesTab::expandAll);
         connect(colAllAct, &QAction::triggered, this, &ProcessesTab::collapseAll);
     }
 
-    connect(detailsAct, &QAction::triggered, this, [this, proc]() {
-        openDetailsForProcess(proc);
+    connect(detailsAct, &QAction::triggered, this, [self, proc]() {
+        if (self) {
+            self->openDetailsForProcess(proc);
+        }
     });
-    connect(termAct, &QAction::triggered, this, [this, proc]() {
-        sendSignalToProcess(
-            proc.pid, proc.startTimeTicks, proc.name, SIGTERM, QStringLiteral("SIGTERM"));
+    connect(termAct, &QAction::triggered, this, [self, proc]() {
+        if (self) {
+            self->sendSignalToProcess(
+                proc.pid, proc.startTimeTicks, proc.name, SIGTERM, QStringLiteral("SIGTERM"));
+        }
     });
-    connect(killAct, &QAction::triggered, this, [this, proc]() {
+    connect(killAct, &QAction::triggered, this, [self, proc]() {
+        if (!self) {
+            return;
+        }
         const int selfPid = static_cast<int>(::getpid());
         if (AppSettings::instance().confirmSigkill() && proc.pid != 1 && proc.pid != selfPid) {
             const auto reply = QMessageBox::warning(
-                this,
+                self,
                 trText("Force Kill Process", "Süreci Zorla Öldür"),
                 trText("Send SIGKILL to %1 (PID %2)?\nUnsaved data may be lost.",
                        "%1 (PID %2) sürecine SIGKILL gönderilsin mi?\nKaydedilmemiş veriler kaybolabilir.")
@@ -663,25 +696,32 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
                     .arg(proc.pid),
                 QMessageBox::Yes | QMessageBox::No,
                 QMessageBox::No);
-            if (reply != QMessageBox::Yes) {
+            if (reply != QMessageBox::Yes || !self) {
                 return;
             }
         }
-        sendSignalToProcess(
+        self->sendSignalToProcess(
             proc.pid, proc.startTimeTicks, proc.name, SIGKILL, QStringLiteral("SIGKILL"));
     });
-    connect(stopAct, &QAction::triggered, this, [this, proc]() {
-        sendSignalToProcess(
-            proc.pid, proc.startTimeTicks, proc.name, SIGSTOP, QStringLiteral("SIGSTOP"));
+    connect(stopAct, &QAction::triggered, this, [self, proc]() {
+        if (self) {
+            self->sendSignalToProcess(
+                proc.pid, proc.startTimeTicks, proc.name, SIGSTOP, QStringLiteral("SIGSTOP"));
+        }
     });
-    connect(contAct, &QAction::triggered, this, [this, proc]() {
-        sendSignalToProcess(
-            proc.pid, proc.startTimeTicks, proc.name, SIGCONT, QStringLiteral("SIGCONT"));
+    connect(contAct, &QAction::triggered, this, [self, proc]() {
+        if (self) {
+            self->sendSignalToProcess(
+                proc.pid, proc.startTimeTicks, proc.name, SIGCONT, QStringLiteral("SIGCONT"));
+        }
     });
-    connect(customNiceAct, &QAction::triggered, this, [this, proc]() {
+    connect(customNiceAct, &QAction::triggered, this, [self, proc]() {
+        if (!self) {
+            return;
+        }
         bool ok = false;
         const int val = QInputDialog::getInt(
-            this,
+            self,
             trText("Nice Priority", "Nice Önceliği"),
             trText("Nice value for %1 (PID %2) (-20 highest, 19 lowest):",
                    "%1 (PID %2) için nice değeri (-20 en yüksek, 19 en düşük):")
@@ -692,23 +732,18 @@ void ProcessesTab::onContextMenuRequested(const QPoint& pos) {
             19,
             1,
             &ok);
-        if (ok) {
-            setProcessNice(proc.pid, proc.startTimeTicks, proc.name, val);
+        if (ok && self) {
+            self->setProcessNice(proc.pid, proc.startTimeTicks, proc.name, val);
         }
     });
-    connect(copyPidAct, &QAction::triggered, this, [proc]() {
-        QApplication::clipboard()->setText(QString::number(proc.pid));
+    connect(copyPidAct, &QAction::triggered, this, [pid = proc.pid]() {
+        QApplication::clipboard()->setText(QString::number(pid));
     });
-    connect(copyCmdAct, &QAction::triggered, this, [proc]() {
-        QApplication::clipboard()->setText(proc.cmdline);
+    connect(copyCmdAct, &QAction::triggered, this, [cmdline = proc.cmdline]() {
+        QApplication::clipboard()->setText(cmdline);
     });
 
-    menu.exec(m_treeView->viewport()->mapToGlobal(pos));
-    m_contextMenuOpen = false;
-    if (m_hasPendingSnapshot) {
-        m_hasPendingSnapshot = false;
-        onProcessSnapshot(m_pendingSnapshot);
-    }
+    menu->popup(m_treeView->viewport()->mapToGlobal(pos));
 }
 
 void ProcessesTab::sendSignalToProcess(int pid,

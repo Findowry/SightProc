@@ -57,6 +57,8 @@ public:
     [[nodiscard]] int rowForKey(const QString& key) const;
 
 private:
+    void applySnapshot(const SystemTelemetrySnapshot& snapshot, bool recordHistory);
+
     QVector<DeviceEntry> m_entries;
     SystemTelemetrySnapshot m_lastSnapshot;
     bool m_hasSnapshot{false};

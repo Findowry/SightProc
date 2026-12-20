@@ -4,9 +4,51 @@
 #include "core/Lang.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <unordered_map>
 
 namespace sysmon {
+
+namespace {
+
+QIcon firstAvailableIcon(std::initializer_list<const char*> names) {
+    for (const char* name : names) {
+        const QIcon icon = QIcon::fromTheme(QString::fromLatin1(name));
+        if (!icon.isNull()) {
+            return icon;
+        }
+    }
+    return QIcon::fromTheme(QStringLiteral("utilities-system-monitor"));
+}
+
+QIcon resolveDeviceIcon(DeviceKind kind, bool isWireless = false) {
+    switch (kind) {
+    case DeviceKind::Cpu:
+        return firstAvailableIcon({"cpu", "processor", "computer", "utilities-system-monitor"});
+    case DeviceKind::Memory:
+        return firstAvailableIcon({"media-flash", "drive-harddisk", "utilities-system-monitor"});
+    case DeviceKind::Disk:
+        return firstAvailableIcon({"drive-harddisk", "drive-removable-media", "utilities-system-monitor"});
+    case DeviceKind::Network:
+        return isWireless
+            ? firstAvailableIcon({"network-wireless", "network-workgroup", "utilities-system-monitor"})
+            : firstAvailableIcon({"network-wired", "network-workgroup", "utilities-system-monitor"});
+    case DeviceKind::Gpu:
+        return firstAvailableIcon({"video-display", "computer", "utilities-system-monitor"});
+    case DeviceKind::Fan:
+        return firstAvailableIcon({"sensors-fan-symbolic", "sensors-fan", "sensors-temperature-symbolic",
+                                   "utilities-system-monitor"});
+    case DeviceKind::Battery:
+        return firstAvailableIcon({"battery-good-symbolic", "battery-good", "battery",
+                                   "utilities-system-monitor"});
+    case DeviceKind::ThermalOverview:
+        return firstAvailableIcon({"sensors-temperature-symbolic", "temperature-normal",
+                                   "utilities-system-monitor"});
+    }
+    return QIcon::fromTheme(QStringLiteral("utilities-system-monitor"));
+}
+
+} // namespace
 
 DeviceListModel::DeviceListModel(QObject* parent)
     : QAbstractListModel(parent) {}
@@ -34,13 +76,19 @@ QVariant DeviceListModel::data(const QModelIndex& index, int role) const {
 
 void DeviceListModel::retranslate() {
     if (m_hasSnapshot) {
-        updateFromSnapshot(m_lastSnapshot);
+        applySnapshot(m_lastSnapshot, false);
     }
 }
 
 void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot) {
-    m_lastSnapshot = snapshot;
-    m_hasSnapshot = true;
+    applySnapshot(snapshot, true);
+}
+
+void DeviceListModel::applySnapshot(const SystemTelemetrySnapshot& snapshot, bool recordHistory) {
+    if (recordHistory) {
+        m_lastSnapshot = snapshot;
+        m_hasSnapshot = true;
+    }
 
     struct DesiredItem {
         QString key;
@@ -71,8 +119,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             0,
             trText("CPU", "İşlemci (CPU)"),
             sub,
-            QIcon::fromTheme(QStringLiteral("cpu"),
-                             QIcon::fromTheme(QStringLiteral("utilities-system-monitor"))),
+            resolveDeviceIcon(DeviceKind::Cpu),
             false,
             100.0,
             snapshot.cpu.totalUsagePercent,
@@ -103,8 +150,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             0,
             trText("Memory", "Bellek"),
             sub,
-            QIcon::fromTheme(QStringLiteral("media-flash"),
-                             QIcon::fromTheme(QStringLiteral("utilities-system-monitor"))),
+            resolveDeviceIcon(DeviceKind::Memory),
             false,
             100.0,
             snapshot.memory.usagePercent,
@@ -131,7 +177,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             i,
             QStringLiteral("%1 (%2)").arg(trText("Disk", "Disk"), d.name),
             sub,
-            QIcon::fromTheme(QStringLiteral("drive-harddisk")),
+            resolveDeviceIcon(DeviceKind::Disk),
             true,
             1024.0,
             d.readBytesPerSec,
@@ -159,9 +205,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             i,
             QStringLiteral("%1 (%2)").arg(prefix, n.name),
             sub,
-            QIcon::fromTheme(n.isWireless
-                                 ? QStringLiteral("network-wireless")
-                                 : QStringLiteral("network-wired")),
+            resolveDeviceIcon(DeviceKind::Network, n.isWireless),
             true,
             1024.0,
             n.rxBytesPerSec,
@@ -201,7 +245,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             i,
             QStringLiteral("GPU %1 (%2)").arg(i).arg(g.driver),
             sub,
-            QIcon::fromTheme(QStringLiteral("video-display")),
+            resolveDeviceIcon(DeviceKind::Gpu),
             false,
             100.0,
             utilSample,
@@ -233,8 +277,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             i,
             f.label,
             sub,
-            QIcon::fromTheme(QStringLiteral("sensors-fan-symbolic"),
-                             QIcon::fromTheme(QStringLiteral("sensors-temperature-symbolic"))),
+            resolveDeviceIcon(DeviceKind::Fan),
             false,
             maxObservedFanRpm,
             static_cast<double>(f.rpm),
@@ -271,8 +314,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             i,
             QStringLiteral("%1 (%2)").arg(trText("Battery", "Batarya"), b.id),
             sub,
-            QIcon::fromTheme(QStringLiteral("battery-good-symbolic"),
-                             QIcon::fromTheme(QStringLiteral("battery"))),
+            resolveDeviceIcon(DeviceKind::Battery),
             false,
             100.0,
             b.capacityPercent,
@@ -306,8 +348,7 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
                 .arg(fmt::formatTemp(cpuOrMax),
                      trText("Peak:", "Tepe:"),
                      fmt::formatTemp(maxTemp)),
-            QIcon::fromTheme(QStringLiteral("sensors-temperature-symbolic"),
-                             QIcon::fromTheme(QStringLiteral("utilities-system-monitor"))),
+            resolveDeviceIcon(DeviceKind::ThermalOverview),
             false,
             110.0,
             std::max(0.0, cpuOrMax),
@@ -334,10 +375,14 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             e.title = d.title;
             e.subtitle = d.subtitle;
             e.fixedMax = d.fixedMax;
-            e.primaryHistory.push(d.primarySample);
-            e.secondaryHistory.push(d.secondarySample);
-            for (const auto& ex : d.extras) {
-                e.extraHistories[ex.first].push(ex.second);
+            if (!recordHistory) {
+                e.icon = d.icon;
+            } else {
+                e.primaryHistory.push(d.primarySample);
+                e.secondaryHistory.push(d.secondarySample);
+                for (const auto& ex : d.extras) {
+                    e.extraHistories[ex.first].push(ex.second);
+                }
             }
         }
         if (!m_entries.isEmpty()) {
@@ -375,10 +420,12 @@ void DeviceListModel::updateFromSnapshot(const SystemTelemetrySnapshot& snapshot
             e.secondaryHistory = it->second.s;
             e.extraHistories = it->second.ex;
         }
-        e.primaryHistory.push(d.primarySample);
-        e.secondaryHistory.push(d.secondarySample);
-        for (const auto& ex : d.extras) {
-            e.extraHistories[ex.first].push(ex.second);
+        if (recordHistory) {
+            e.primaryHistory.push(d.primarySample);
+            e.secondaryHistory.push(d.secondarySample);
+            for (const auto& ex : d.extras) {
+                e.extraHistories[ex.first].push(ex.second);
+            }
         }
         m_entries.push_back(std::move(e));
     }
