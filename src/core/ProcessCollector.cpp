@@ -256,6 +256,126 @@ bool ProcessCollector::parseStatmLine(std::string_view statmContent,
     return true;
 }
 
+ProcessCollector::DrmFdinfoSample ProcessCollector::parseDrmFdinfo(std::string_view content) {
+    DrmFdinfoSample sample;
+    std::string fallbackDriver;
+    std::istringstream iss{std::string(content)};
+    std::string fdLine;
+    while (std::getline(iss, fdLine)) {
+        const auto colon = fdLine.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        const std::string_view k(fdLine.data(), colon);
+        const std::string_view v(fdLine.data() + colon + 1, fdLine.size() - colon - 1);
+        if (k == "drm-pdev") {
+            sample.pdev = sysfs::trim(v);
+        } else if (k == "drm-driver") {
+            fallbackDriver = sysfs::trim(v);
+        } else if (k == "drm-client-id") {
+            const std::string t = sysfs::trim(v);
+            const auto [cp, cec] = std::from_chars(t.data(), t.data() + t.size(), sample.clientId);
+            sample.hasClientId = (cec == std::errc{});
+            (void)cp;
+        } else if (k.starts_with("drm-engine-") && v.find("ns") != std::string_view::npos) {
+            sample.engineNs += parseNanosecondsValue(v);
+            sample.hasMetrics = true;
+        } else if (k.starts_with("drm-cycles-")) {
+            const std::string eng(k.substr(11));
+            if (!eng.empty()) {
+                sample.engineCycles[eng] += parseNanosecondsValue(v);
+                sample.hasMetrics = true;
+            }
+        } else if (k.starts_with("drm-total-cycles-")) {
+            const std::string eng(k.substr(17));
+            if (!eng.empty()) {
+                sample.engineTotalCycles[eng] = parseNanosecondsValue(v);
+            }
+        } else if (k.starts_with("drm-resident-vram") || k.starts_with("drm-memory-vram") ||
+                   k.starts_with("drm-resident-local")) {
+            sample.vramBytes += parseMemValueWithUnit(v);
+            sample.hasMetrics = true;
+        } else if (k == "drm-resident-system" || k == "drm-memory-system") {
+            sample.sysMemBytes += parseMemValueWithUnit(v);
+            sample.hasMetrics = true;
+        }
+    }
+    if (sample.pdev.empty()) {
+        sample.pdev = std::move(fallbackDriver);
+    }
+    return sample;
+}
+
+ProcessCollector::DrmProcessEvalResult ProcessCollector::evaluateProcessDrmFdinfos(
+    const std::vector<DrmFdinfoSample>& samples,
+    double safeDtSec,
+    const std::unordered_map<std::string, DrmClientState>& prevClients,
+    std::unordered_map<std::string, DrmClientState>& nextClients) {
+    DrmProcessEvalResult res;
+    std::unordered_set<std::string> seenKeys;
+    std::uint64_t drmVramBytes = 0;
+    std::uint64_t drmSysMemBytes = 0;
+    double totalGpuPct = 0.0;
+    bool sawMetrics = false;
+    std::size_t anonIdx = 0;
+
+    for (const auto& s : samples) {
+        if (!s.hasMetrics) {
+            continue;
+        }
+        const std::string clientKey = s.hasClientId
+            ? (s.pdev + "#" + std::to_string(s.clientId))
+            : (s.pdev + "#anon" + std::to_string(anonIdx++));
+        if (!seenKeys.insert(clientKey).second) {
+            continue;
+        }
+
+        sawMetrics = true;
+        drmVramBytes += s.vramBytes;
+        drmSysMemBytes += s.sysMemBytes;
+
+        DrmClientState curr;
+        curr.engineNs = s.engineNs;
+        curr.engineCycles = s.engineCycles;
+        curr.engineTotalCycles = s.engineTotalCycles;
+
+        if (const auto prevIt = prevClients.find(clientKey); prevIt != prevClients.end()) {
+            const DrmClientState& prev = prevIt->second;
+            double nsPct = 0.0;
+            if (curr.engineNs >= prev.engineNs) {
+                const std::uint64_t dNs = curr.engineNs - prev.engineNs;
+                nsPct = 100.0 * static_cast<double>(dNs) / (safeDtSec * 1e9);
+            }
+
+            double cyclesPct = 0.0;
+            for (const auto& [eng, currCycles] : curr.engineCycles) {
+                const auto pCycIt = prev.engineCycles.find(eng);
+                const auto cTotIt = curr.engineTotalCycles.find(eng);
+                const auto pTotIt = prev.engineTotalCycles.find(eng);
+                if (pCycIt != prev.engineCycles.end() &&
+                    cTotIt != curr.engineTotalCycles.end() &&
+                    pTotIt != prev.engineTotalCycles.end() &&
+                    currCycles >= pCycIt->second &&
+                    cTotIt->second > pTotIt->second) {
+                    const std::uint64_t dCycles = currCycles - pCycIt->second;
+                    const std::uint64_t dTotal = cTotIt->second - pTotIt->second;
+                    cyclesPct += 100.0 * static_cast<double>(dCycles) / static_cast<double>(dTotal);
+                }
+            }
+            totalGpuPct += std::max(nsPct, cyclesPct);
+        }
+
+        nextClients.emplace(clientKey, std::move(curr));
+    }
+
+    if (sawMetrics) {
+        res.hasGpuMetrics = true;
+        res.gpuPercent = std::clamp(totalGpuPct, 0.0, 100.0);
+        res.gpuMemBytes = (drmVramBytes > 0) ? drmVramBytes : drmSysMemBytes;
+    }
+    return res;
+}
+
 ProcessCollector::ProcessCollector(NvmlBridge& nvml)
     : m_nvml(nvml) {
     const long ps = ::sysconf(_SC_PAGESIZE);
@@ -313,7 +433,10 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
     std::unordered_map<ProcKey, CachedStaticInfo, ProcKeyHash> nextStaticCache;
     std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> nextCpuTicks;
     std::unordered_map<ProcKey, PrevIo, ProcKeyHash> nextIoBytes;
-    std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> nextDrmNs;
+    std::unordered_map<ProcKey,
+                       std::unordered_map<std::string, DrmClientState>,
+                       ProcKeyHash>
+        nextDrmClients;
 
     DIR* procDir = ::opendir("/proc");
     if (!procDir) {
@@ -534,11 +657,7 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             const int dfd = ::dirfd(fdDir);
 
             std::unordered_set<std::uint64_t> seenSocketInodes;
-            std::unordered_set<std::uint64_t> seenDrmClients;
-            std::uint64_t drmEngineNs = 0;
-            std::uint64_t drmVramBytes = 0;
-            std::uint64_t drmSysMemBytes = 0;
-            bool sawDrmFdinfo = false;
+            std::vector<DrmFdinfoSample> drmSamples;
 
             while (const dirent* fdEnt = ::readdir(fdDir)) {
                 if (fdEnt->d_name[0] == '.') {
@@ -569,60 +688,29 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
                     if (!readSmallFile(pathBuf, fileContent)) {
                         continue;
                     }
-
-                    std::uint64_t clientId = 0;
-                    std::uint64_t localEngineNs = 0;
-                    std::uint64_t localVram = 0;
-                    std::uint64_t localSysMem = 0;
-                    bool hasClientId = false;
-
-                    std::istringstream iss(fileContent);
-                    std::string fdLine;
-                    while (std::getline(iss, fdLine)) {
-                        const auto colon = fdLine.find(':');
-                        if (colon == std::string::npos) {
-                            continue;
-                        }
-                        const std::string_view k(fdLine.data(), colon);
-                        const std::string_view v(fdLine.data() + colon + 1,
-                                                 fdLine.size() - colon - 1);
-                        if (k == "drm-client-id") {
-                            const std::string t = sysfs::trim(v);
-                            const auto [cp, cec] = std::from_chars(t.data(), t.data() + t.size(), clientId);
-                            hasClientId = (cec == std::errc{});
-                            (void)cp;
-                        } else if (k.starts_with("drm-engine-") && v.find("ns") != std::string_view::npos) {
-                            localEngineNs += parseNanosecondsValue(v);
-                        } else if (k == "drm-resident-vram" || k == "drm-memory-vram" ||
-                                   k == "drm-resident-local0" || k == "drm-resident-local") {
-                            localVram += parseMemValueWithUnit(v);
-                        } else if (k == "drm-resident-system" || k == "drm-memory-system") {
-                            localSysMem += parseMemValueWithUnit(v);
-                        }
-                    }
-
-                    if (!hasClientId || seenDrmClients.insert(clientId).second) {
-                        sawDrmFdinfo = true;
-                        drmEngineNs += localEngineNs;
-                        drmVramBytes += localVram;
-                        drmSysMemBytes += localSysMem;
+                    DrmFdinfoSample sample = parseDrmFdinfo(fileContent);
+                    if (sample.hasMetrics) {
+                        drmSamples.push_back(std::move(sample));
                     }
                 }
             }
             ::closedir(fdDir);
 
-            if (sawDrmFdinfo) {
-                proc.hasGpuMetrics = true;
-                proc.gpuMemBytes = (drmVramBytes > 0) ? drmVramBytes : drmSysMemBytes;
-                nextDrmNs.emplace(key, drmEngineNs);
-                if (const auto it = m_prevDrmNs.find(key); it != m_prevDrmNs.end()) {
-                    const std::uint64_t dNs = (drmEngineNs >= it->second)
-                        ? (drmEngineNs - it->second)
-                        : 0;
-                    proc.gpuPercent = std::clamp(
-                        100.0 * static_cast<double>(dNs) / (safeDt * 1e9),
-                        0.0,
-                        100.0);
+            if (!drmSamples.empty()) {
+                static const std::unordered_map<std::string, DrmClientState> kEmptyPrev;
+                const auto prevIt = m_prevDrmClients.find(key);
+                const auto& prevProcClients =
+                    (prevIt != m_prevDrmClients.end()) ? prevIt->second : kEmptyPrev;
+                std::unordered_map<std::string, DrmClientState> nextProcClients;
+                const DrmProcessEvalResult drmRes = evaluateProcessDrmFdinfos(
+                    drmSamples, safeDt, prevProcClients, nextProcClients);
+                if (drmRes.hasGpuMetrics) {
+                    proc.hasGpuMetrics = true;
+                    proc.gpuPercent = drmRes.gpuPercent;
+                    proc.gpuMemBytes = drmRes.gpuMemBytes;
+                }
+                if (!nextProcClients.empty()) {
+                    nextDrmClients.emplace(key, std::move(nextProcClients));
                 }
             }
         }
@@ -643,7 +731,7 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
     m_staticCache = std::move(nextStaticCache);
     m_prevCpuTicks = std::move(nextCpuTicks);
     m_prevIoBytes = std::move(nextIoBytes);
-    m_prevDrmNs = std::move(nextDrmNs);
+    m_prevDrmClients = std::move(nextDrmClients);
 
     snapshot.applications = buildApplications(snapshot.processes);
 

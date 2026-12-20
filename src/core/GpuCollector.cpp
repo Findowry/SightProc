@@ -12,6 +12,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace sysmon {
 
@@ -310,45 +311,139 @@ QVector<GpuTelemetry> GpuCollector::collect(double elapsedSec, bool probeSleepin
                 }
             }
         } else if (card.driver == QStringLiteral("i915") || card.driver == QStringLiteral("xe")) {
-            std::filesystem::path rc6Path = cardDir / "gt/gt0/rc6_residency_ms";
-            if (!std::filesystem::exists(rc6Path, ec)) {
-                rc6Path = cardDir / "power/rc6_residency_ms";
-            }
-
-            const std::string key = card.id.toStdString();
-            if (const auto rc6Opt = sysfs::readUint64(rc6Path)) {
-                const auto prevIt = m_prevIntelRc6Ms.find(key);
-                if (prevIt != m_prevIntelRc6Ms.end()) {
-                    const std::uint64_t dRc6 = (*rc6Opt >= prevIt->second)
-                        ? (*rc6Opt - prevIt->second)
-                        : 0;
-                    if (gpu.powerState != QStringLiteral("D0") && dRc6 == 0) {
-                        gpu.sleeping = true;
-                        gpu.utilizationPercent = 0.0;
+            const std::string cardPrefix = card.id.toStdString() + ":";
+            const bool isD3Cold = (gpu.powerState == QStringLiteral("D3cold"));
+            if (isD3Cold && !probeSleepingGpus) {
+                gpu.sleeping = true;
+                gpu.utilizationPercent = 0.0;
+                for (auto it = m_prevIntelRc6Ms.begin(); it != m_prevIntelRc6Ms.end();) {
+                    if (it->first.starts_with(cardPrefix)) {
+                        it = m_prevIntelRc6Ms.erase(it);
                     } else {
-                        const double wallMs = safeDt * 1000.0;
-                        gpu.utilizationPercent = std::clamp(
-                            100.0 * (1.0 - static_cast<double>(dRc6) / wallMs),
-                            0.0,
-                            100.0);
+                        ++it;
                     }
-                } else {
-                    gpu.utilizationPercent = 0.0;
-                    gpu.sleeping = (gpu.powerState != QStringLiteral("D0"));
                 }
-                m_prevIntelRc6Ms[key] = *rc6Opt;
-            }
+            } else {
+                std::vector<std::pair<std::string, std::filesystem::path>> idlePaths;
+                auto updateMaxClock = [](double& target, double val) {
+                    target = (target < 0.0) ? val : std::max(target, val);
+                };
 
-            if (const auto actFreq = sysfs::readUint64(cardDir / "gt_act_freq_mhz")) {
-                gpu.coreClockMHz = static_cast<double>(*actFreq);
-            } else if (const auto rpsAct = sysfs::readUint64(cardDir / "gt/gt0/rps_act_freq_mhz")) {
-                gpu.coreClockMHz = static_cast<double>(*rpsAct);
-            }
+                if (card.driver == QStringLiteral("xe")) {
+                    std::error_code tileEc;
+                    for (std::filesystem::directory_iterator tIt(devDir, tileEc), tEnd;
+                         !tileEc && tIt != tEnd;
+                         tIt.increment(tileEc)) {
+                        const std::string tileName = tIt->path().filename().string();
+                        if (!tileName.starts_with("tile")) {
+                            continue;
+                        }
+                        std::error_code gtEc;
+                        for (std::filesystem::directory_iterator gIt(tIt->path(), gtEc), gEnd;
+                             !gtEc && gIt != gEnd;
+                             gIt.increment(gtEc)) {
+                            const std::string gtName = gIt->path().filename().string();
+                            if (!gtName.starts_with("gt")) {
+                                continue;
+                            }
+                            const auto idlePath = gIt->path() / "gtidle/idle_residency_ms";
+                            ec.clear();
+                            if (std::filesystem::exists(idlePath, ec) && !ec) {
+                                idlePaths.emplace_back(tileName + "/" + gtName, idlePath);
+                            }
+                            if (const auto act = sysfs::readUint64(gIt->path() / "freq0/act_freq")) {
+                                updateMaxClock(gpu.coreClockMHz, static_cast<double>(*act));
+                            }
+                            if (const auto rp0 = sysfs::readUint64(gIt->path() / "freq0/rp0_freq")) {
+                                updateMaxClock(gpu.maxClockMHz, static_cast<double>(*rp0));
+                            }
+                        }
+                    }
+                }
 
-            if (const auto maxFreq = sysfs::readUint64(cardDir / "gt_RP0_freq_mhz")) {
-                gpu.maxClockMHz = static_cast<double>(*maxFreq);
-            } else if (const auto rpsMax = sysfs::readUint64(cardDir / "gt/gt0/rps_RP0_freq_mhz")) {
-                gpu.maxClockMHz = static_cast<double>(*rpsMax);
+                if (idlePaths.empty()) {
+                    const std::filesystem::path gtRoot = cardDir / "gt";
+                    ec.clear();
+                    if (std::filesystem::exists(gtRoot, ec) && !ec) {
+                        std::error_code gtEc;
+                        for (std::filesystem::directory_iterator gIt(gtRoot, gtEc), gEnd;
+                             !gtEc && gIt != gEnd;
+                             gIt.increment(gtEc)) {
+                            const std::string gtName = gIt->path().filename().string();
+                            if (!gtName.starts_with("gt")) {
+                                continue;
+                            }
+                            const auto rc6Path = gIt->path() / "rc6_residency_ms";
+                            ec.clear();
+                            if (std::filesystem::exists(rc6Path, ec) && !ec) {
+                                idlePaths.emplace_back(gtName, rc6Path);
+                            }
+                            if (const auto act = sysfs::readUint64(gIt->path() / "rps_act_freq_mhz")) {
+                                updateMaxClock(gpu.coreClockMHz, static_cast<double>(*act));
+                            }
+                            if (const auto rp0 = sysfs::readUint64(gIt->path() / "rps_RP0_freq_mhz")) {
+                                updateMaxClock(gpu.maxClockMHz, static_cast<double>(*rp0));
+                            }
+                        }
+                    }
+                }
+
+                if (idlePaths.empty()) {
+                    const auto fallbackRc6 = cardDir / "power/rc6_residency_ms";
+                    ec.clear();
+                    if (std::filesystem::exists(fallbackRc6, ec) && !ec) {
+                        idlePaths.emplace_back("rc6", fallbackRc6);
+                    }
+                }
+                if (gpu.coreClockMHz < 0.0) {
+                    if (const auto actFreq = sysfs::readUint64(cardDir / "gt_act_freq_mhz")) {
+                        gpu.coreClockMHz = static_cast<double>(*actFreq);
+                    }
+                }
+                if (gpu.maxClockMHz < 0.0) {
+                    if (const auto maxFreq = sysfs::readUint64(cardDir / "gt_RP0_freq_mhz")) {
+                        gpu.maxClockMHz = static_cast<double>(*maxFreq);
+                    }
+                }
+
+                bool hasPrevAny = false;
+                bool allZeroDelta = true;
+                double maxBusyPct = 0.0;
+                const double wallMs = safeDt * 1000.0;
+
+                for (const auto& [gtKey, idlePath] : idlePaths) {
+                    if (const auto idleOpt = sysfs::readUint64(idlePath)) {
+                        const std::string mapKey = cardPrefix + gtKey;
+                        if (const auto prevIt = m_prevIntelRc6Ms.find(mapKey);
+                            prevIt != m_prevIntelRc6Ms.end()) {
+                            hasPrevAny = true;
+                            const std::uint64_t dIdle = (*idleOpt >= prevIt->second)
+                                ? (*idleOpt - prevIt->second)
+                                : 0;
+                            if (dIdle > 0) {
+                                allZeroDelta = false;
+                            }
+                            const double busyPct = std::clamp(
+                                100.0 * (1.0 - static_cast<double>(dIdle) / wallMs), 0.0, 100.0);
+                            maxBusyPct = std::max(maxBusyPct, busyPct);
+                        }
+                        m_prevIntelRc6Ms[mapKey] = *idleOpt;
+                    }
+                }
+
+                if (!idlePaths.empty()) {
+                    if (hasPrevAny) {
+                        if (gpu.powerState != QStringLiteral("D0") && allZeroDelta) {
+                            gpu.sleeping = true;
+                            gpu.utilizationPercent = 0.0;
+                        } else {
+                            gpu.utilizationPercent = maxBusyPct;
+                        }
+                    } else {
+                        gpu.utilizationPercent = 0.0;
+                        gpu.sleeping = (gpu.powerState != QStringLiteral("D0"));
+                    }
+                }
             }
         }
 

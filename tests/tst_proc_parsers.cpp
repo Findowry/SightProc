@@ -154,6 +154,140 @@ private slots:
             QVERIFY(!ProcessCollector::parseStatmLine("100 200", kPage, out));
         }
     }
+
+    void drmFdinfoIntelXeCycles() {
+        const std::string tick1 =
+            "drm-driver:\txe\n"
+            "drm-client-id:\t7\n"
+            "drm-pdev:\t0000:00:02.0\n"
+            "drm-cycles-rcs:\t1000\n"
+            "drm-total-cycles-rcs:\t10000\n"
+            "drm-resident-vram0:\t64 MiB\n";
+        const std::string tick2 =
+            "drm-driver:\txe\n"
+            "drm-client-id:\t7\n"
+            "drm-pdev:\t0000:00:02.0\n"
+            "drm-cycles-rcs:\t1400\n"
+            "drm-total-cycles-rcs:\t11000\n"
+            "drm-resident-vram0:\t64 MiB\n";
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> prev;
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next1;
+        const auto s1 = ProcessCollector::parseDrmFdinfo(tick1);
+        QVERIFY(s1.hasMetrics);
+        const auto r1 = ProcessCollector::evaluateProcessDrmFdinfos({s1}, 1.0, prev, next1);
+        QVERIFY(r1.hasGpuMetrics);
+        QCOMPARE(r1.gpuMemBytes, 64ULL * 1024ULL * 1024ULL);
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next2;
+        const auto s2 = ProcessCollector::parseDrmFdinfo(tick2);
+        const auto r2 = ProcessCollector::evaluateProcessDrmFdinfos({s2}, 1.0, next1, next2);
+        QVERIFY(r2.hasGpuMetrics);
+        // dCycles = 400, dTotalCycles = 1000 -> 40.0%
+        QVERIFY(qAbs(r2.gpuPercent - 40.0) < 0.01);
+    }
+
+    void drmFdinfoHybridGpuSameClientIdNoCollision() {
+        // Two different GPUs (different drm-pdev) sharing drm-client-id: 12
+        const std::string igpuTick1 =
+            "drm-driver:\ti915\n"
+            "drm-client-id:\t12\n"
+            "drm-pdev:\t0000:00:02.0\n"
+            "drm-engine-render:\t100000000 ns\n";
+        const std::string dgpuTick1 =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t12\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-engine-gfx:\t200000000 ns\n"
+            "drm-resident-vram:\t128 MiB\n";
+
+        const std::string igpuTick2 =
+            "drm-driver:\ti915\n"
+            "drm-client-id:\t12\n"
+            "drm-pdev:\t0000:00:02.0\n"
+            "drm-engine-render:\t200000000 ns\n"; // +100ms -> 10%
+        const std::string dgpuTick2 =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t12\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-engine-gfx:\t500000000 ns\n" // +300ms -> 30%
+            "drm-resident-vram:\t128 MiB\n";
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> prev;
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next1;
+        (void)ProcessCollector::evaluateProcessDrmFdinfos(
+            {ProcessCollector::parseDrmFdinfo(igpuTick1),
+             ProcessCollector::parseDrmFdinfo(dgpuTick1)},
+            1.0, prev, next1);
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next2;
+        const auto r2 = ProcessCollector::evaluateProcessDrmFdinfos(
+            {ProcessCollector::parseDrmFdinfo(igpuTick2),
+             ProcessCollector::parseDrmFdinfo(dgpuTick2)},
+            1.0, next1, next2);
+
+        QVERIFY(r2.hasGpuMetrics);
+        QCOMPARE(r2.gpuMemBytes, 128ULL * 1024ULL * 1024ULL);
+        // Combined 10% + 30% = 40.0% (second GPU must NOT be dropped as duplicate)
+        QVERIFY(qAbs(r2.gpuPercent - 40.0) < 0.01);
+    }
+
+    void drmFdinfoMultiFdCloseKeepsRemainingDelta() {
+        // Tick 1: client 1 has 5s accumulated ns, client 2 has 1s accumulated ns
+        const std::string c1Tick1 =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t1\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-engine-gfx:\t5000000000 ns\n";
+        const std::string c2Tick1 =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t2\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-engine-gfx:\t1000000000 ns\n";
+
+        // Tick 2: client 1 closes; client 2 advances by +250ms (25%)
+        // Summed raw total dropped from 6.0s -> 1.25s, so naive total delta would be 0.0%!
+        const std::string c2Tick2 =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t2\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-engine-gfx:\t1250000000 ns\n";
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> prev;
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next1;
+        (void)ProcessCollector::evaluateProcessDrmFdinfos(
+            {ProcessCollector::parseDrmFdinfo(c1Tick1),
+             ProcessCollector::parseDrmFdinfo(c2Tick1)},
+            1.0, prev, next1);
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next2;
+        const auto r2 = ProcessCollector::evaluateProcessDrmFdinfos(
+            {ProcessCollector::parseDrmFdinfo(c2Tick2)},
+            1.0, next1, next2);
+
+        QVERIFY(r2.hasGpuMetrics);
+        QVERIFY(qAbs(r2.gpuPercent - 25.0) < 0.01);
+        // Closed client 1 must be evicted from next2
+        QCOMPARE(next2.size(), std::size_t{1});
+    }
+
+    void drmFdinfoNvidiaNoFalsePositiveZeroPercent() {
+        const std::string nvidiaFdinfo =
+            "pos:\t0\n"
+            "flags:\t02000002\n"
+            "mnt_id:\t24\n"
+            "ino:\t12345\n"
+            "drm-driver:\tnvidia-drm\n";
+
+        const auto sample = ProcessCollector::parseDrmFdinfo(nvidiaFdinfo);
+        QVERIFY(!sample.hasMetrics);
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> prev;
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next;
+        const auto res = ProcessCollector::evaluateProcessDrmFdinfos({sample}, 1.0, prev, next);
+        QVERIFY(!res.hasGpuMetrics);
+        QVERIFY(next.empty());
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProcParsers)

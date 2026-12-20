@@ -398,8 +398,8 @@ void PreferencesDialog::retranslateUi() {
 
     m_langLabel->setText(trText("Language:", "Dil:"));
     m_refreshLabel->setText(trText("Refresh Interval:", "Yenileme Aralığı:"));
-    m_probeGpuCheck->setText(trText("Probe sleeping NVIDIA GPU (D3cold)",
-                                    "Uyuyan NVIDIA GPU'yu yokla (D3cold)"));
+    m_probeGpuCheck->setText(trText("Probe sleeping discrete GPU (D3cold)",
+                                    "Uyuyan ayrık GPU'yu yokla (D3cold)"));
 
     m_opacityLabel->setText(trText("Table & Panel Opacity (Blur Transparency):",
                                    "Tablo ve Panel Opaklığı (Blur Şeffaflığı):"));

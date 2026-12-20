@@ -6,8 +6,10 @@
 #include "core/TelemetryTypes.h"
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace sysmon {
 
@@ -35,6 +37,30 @@ public:
         std::uint64_t privateBytes{0};
     };
 
+    struct DrmFdinfoSample {
+        std::string pdev;
+        std::uint64_t clientId{0};
+        bool hasClientId{false};
+        bool hasMetrics{false};
+        std::uint64_t engineNs{0};
+        std::unordered_map<std::string, std::uint64_t> engineCycles;
+        std::unordered_map<std::string, std::uint64_t> engineTotalCycles;
+        std::uint64_t vramBytes{0};
+        std::uint64_t sysMemBytes{0};
+    };
+
+    struct DrmClientState {
+        std::uint64_t engineNs{0};
+        std::unordered_map<std::string, std::uint64_t> engineCycles;
+        std::unordered_map<std::string, std::uint64_t> engineTotalCycles;
+    };
+
+    struct DrmProcessEvalResult {
+        bool hasGpuMetrics{false};
+        double gpuPercent{0.0};
+        std::uint64_t gpuMemBytes{0};
+    };
+
     explicit ProcessCollector(NvmlBridge& nvml);
 
     void initialize();
@@ -48,6 +74,12 @@ public:
     [[nodiscard]] static bool parseStatmLine(std::string_view statmContent,
                                              std::uint64_t pageSize,
                                              ParsedStatm& out);
+    [[nodiscard]] static DrmFdinfoSample parseDrmFdinfo(std::string_view content);
+    [[nodiscard]] static DrmProcessEvalResult evaluateProcessDrmFdinfos(
+        const std::vector<DrmFdinfoSample>& samples,
+        double safeDtSec,
+        const std::unordered_map<std::string, DrmClientState>& prevClients,
+        std::unordered_map<std::string, DrmClientState>& nextClients);
 
 private:
     struct ProcKey {
@@ -96,7 +128,10 @@ private:
     std::unordered_map<ProcKey, CachedStaticInfo, ProcKeyHash> m_staticCache;
     std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> m_prevCpuTicks;
     std::unordered_map<ProcKey, PrevIo, ProcKeyHash> m_prevIoBytes;
-    std::unordered_map<ProcKey, std::uint64_t, ProcKeyHash> m_prevDrmNs;
+    std::unordered_map<ProcKey,
+                       std::unordered_map<std::string, DrmClientState>,
+                       ProcKeyHash>
+        m_prevDrmClients;
 };
 
 } // namespace sysmon

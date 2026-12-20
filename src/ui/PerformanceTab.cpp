@@ -360,11 +360,11 @@ void PerformanceTab::retranslateUi() {
 
     m_specHeaderLabel->setText(trText("Technical Specs", "Teknik Künye"));
     m_customizeSpecsBtn->setText(trText("Customize...", "Özelleştir..."));
-    m_probeGpuCheck->setText(trText("Probe sleeping NVIDIA GPU (D3cold)",
-                                    "Uyuyan NVIDIA GPU'yu yokla (D3cold)"));
+    m_probeGpuCheck->setText(trText("Probe sleeping discrete GPU (D3cold)",
+                                    "Uyuyan ayrık GPU'yu yokla (D3cold)"));
     m_probeGpuCheck->setToolTip(
-        trText("When enabled, sleeping dGPU is queried via NVML (may increase battery draw).",
-               "Etkinleştirildiğinde uyku durumundaki harici GPU NVML ile yoklanır (pil tüketimini artırabilir)."));
+        trText("When enabled, sleeping discrete GPUs (NVIDIA / AMD / Intel) are queried even in D3cold (may increase battery draw).",
+               "Etkinleştirildiğinde uyku durumundaki ayrık GPU'lar (NVIDIA / AMD / Intel) D3cold modundayken de yoklanır (pil tüketimini artırabilir)."));
 
     m_thermalTable->setHorizontalHeaderLabels({
         trText("Source / Chart", "Kaynak / Grafik"),
@@ -1109,7 +1109,9 @@ void PerformanceTab::refreshCenterAndSpecs() {
                                  : QStringLiteral("—")));
             }
 
-            m_probeGpuCheck->setVisible(g.driver == QStringLiteral("nvidia"));
+            m_probeGpuCheck->setVisible(g.driver == QStringLiteral("nvidia") ||
+                                        g.driver == QStringLiteral("amdgpu") ||
+                                        g.sleeping);
 
             m_mainChart->setScaleMode(AreaChartWidget::ScaleMode::FixedRange);
             m_mainChart->setFixedRange(0.0, 100.0);
