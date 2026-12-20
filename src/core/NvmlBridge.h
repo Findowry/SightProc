@@ -2,11 +2,13 @@
 
 #include <QString>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace sysmon {
 
@@ -36,6 +38,19 @@ struct NvmlDeviceStats {
  */
 class NvmlBridge {
 public:
+    struct NvmlProcessUtilizationSample {
+        unsigned int pid;
+        unsigned long long timeStamp;
+        unsigned int smUtil;
+        unsigned int memUtil;
+        unsigned int encUtil;
+        unsigned int decUtil;
+    };
+
+    static constexpr int kNvmlSuccess = 0;
+    static constexpr int kNvmlErrorNotFound = 6;
+    static constexpr int kNvmlErrorInsufficientSize = 7;
+
     NvmlBridge() = default;
     ~NvmlBridge();
 
@@ -48,9 +63,31 @@ public:
     queryAllProcessMetrics(bool probeSleepingGpus);
     void shutdown();
 
+    [[nodiscard]] static double extractSampleUtilPercent(
+        const NvmlProcessUtilizationSample& sample) noexcept;
+    void applyProcessUtilizationResult(
+        const std::string& slotKey,
+        int nvmlRet,
+        const NvmlProcessUtilizationSample* samples,
+        std::size_t sampleCount,
+        const std::unordered_map<std::uint32_t, std::uint64_t>& activeProcMem,
+        std::uint64_t nowMs,
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics>& out);
+    void notifyAwakeSlots(const std::vector<std::string>& awakeSlots);
+    [[nodiscard]] unsigned long long lastUtilTimestampForSlot(const std::string& slotKey) const;
+
 private:
     [[nodiscard]] bool ensureInitializedLocked();
     void shutdownLocked();
+    void applyProcessUtilizationResultLocked(
+        const std::string& slotKey,
+        int nvmlRet,
+        const NvmlProcessUtilizationSample* samples,
+        std::size_t sampleCount,
+        const std::unordered_map<std::uint32_t, std::uint64_t>& activeProcMem,
+        std::uint64_t nowMs,
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics>& out);
+    void notifyAwakeSlotsLocked(const std::vector<std::string>& awakeSlots);
     // Resmi nvml.h ABI yapıları (Linux x86_64/aarch64 LP64)
     struct NvmlUtilization {
         unsigned int gpu;
@@ -84,15 +121,6 @@ private:
         unsigned int computeInstanceId;
     };
 
-    struct NvmlProcessUtilizationSample {
-        unsigned int pid;
-        unsigned long long timeStamp;
-        unsigned int smUtil;
-        unsigned int memUtil;
-        unsigned int encUtil;
-        unsigned int decUtil;
-    };
-
     static constexpr unsigned int kNvmlMemoryV2Version =
         static_cast<unsigned int>(sizeof(NvmlMemoryV2) | (2U << 24U));
 
@@ -119,6 +147,7 @@ private:
     using FnDeviceGetHandleByPciBusId = NvmlReturn (*)(const char*, NvmlDevice*);
     using FnDeviceGetName = NvmlReturn (*)(NvmlDevice, char*, unsigned int);
     using FnDeviceGetUtilizationRates = NvmlReturn (*)(NvmlDevice, NvmlUtilization*);
+    using FnDeviceGetCodecUtilization = NvmlReturn (*)(NvmlDevice, unsigned int*, unsigned int*);
     using FnDeviceGetMemoryInfoV1 = NvmlReturn (*)(NvmlDevice, NvmlMemoryV1*);
     using FnDeviceGetMemoryInfoV2 = NvmlReturn (*)(NvmlDevice, NvmlMemoryV2*);
     using FnDeviceGetTemperature = NvmlReturn (*)(NvmlDevice, unsigned int, unsigned int*);
@@ -133,10 +162,16 @@ private:
                                                    unsigned int*,
                                                    unsigned long long);
 
+    struct CachedProcUtil {
+        double utilPercent{0.0};
+        std::uint64_t timestampMs{0};
+    };
+
     mutable std::mutex m_mutex;
     void* m_handle{nullptr};
-    bool m_attemptedInit{false};
     bool m_initialized{false};
+    std::chrono::steady_clock::time_point m_nextInitRetry{};
+    std::chrono::milliseconds m_initBackoff{std::chrono::seconds{10}};
 
     FnInit m_init{nullptr};
     FnShutdown m_shutdown{nullptr};
@@ -145,6 +180,8 @@ private:
     FnDeviceGetHandleByPciBusId m_getHandleByPciBusId{nullptr};
     FnDeviceGetName m_getName{nullptr};
     FnDeviceGetUtilizationRates m_getUtilizationRates{nullptr};
+    FnDeviceGetCodecUtilization m_getEncoderUtilization{nullptr};
+    FnDeviceGetCodecUtilization m_getDecoderUtilization{nullptr};
     FnDeviceGetMemoryInfoV2 m_getMemoryInfoV2{nullptr};
     FnDeviceGetMemoryInfoV1 m_getMemoryInfoV1{nullptr};
     FnDeviceGetTemperature m_getTemperature{nullptr};
@@ -158,6 +195,9 @@ private:
     FnGetRunningProcsV1 m_getGraphicsProcsV1{nullptr};
     FnGetProcessUtilization m_getProcessUtilization{nullptr};
     std::unordered_map<std::string, unsigned long long> m_lastUtilTsUs;
+    std::unordered_map<std::string, unsigned int> m_consecutiveNotFound;
+    std::unordered_map<std::string, std::unordered_map<std::uint32_t, CachedProcUtil>>
+        m_recentProcUtil;
 };
 
 } // namespace sysmon

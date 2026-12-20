@@ -16,11 +16,20 @@ namespace sysmon {
 
 namespace {
 
-constexpr int kNvmlSuccess = 0;
-constexpr int kNvmlErrorInsufficientSize = 7;
 constexpr unsigned int kNvmlTempGpu = 0;
 constexpr unsigned int kNvmlClockGraphics = 0;
 constexpr unsigned int kNvmlClockMem = 2;
+constexpr std::uint64_t kProcUtilCacheTtlMs = 2000ULL;
+constexpr unsigned int kNotFoundResetThreshold = 2U;
+constexpr std::chrono::milliseconds kMinInitBackoff{std::chrono::seconds{10}};
+constexpr std::chrono::milliseconds kMaxInitBackoff{std::chrono::seconds{30}};
+
+std::uint64_t steadyNowMs() noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 
 template <typename Fn>
 bool loadSymbol(void* handle, const char* name, Fn& outFn) {
@@ -54,13 +63,13 @@ void collectRunningProcMemory(void* dev,
     unsigned int count = 64;
     std::vector<ProcStruct> procs(count);
     int ret = fn(dev, &count, procs.data());
-    if (ret == kNvmlErrorInsufficientSize && count > 0 && count <= 4096) {
+    if (ret == NvmlBridge::kNvmlErrorInsufficientSize && count > 0 && count <= 4096) {
         const unsigned int allocCount = std::min<unsigned int>(count + 16U, 4096U);
         procs.resize(allocCount);
         count = allocCount;
         ret = fn(dev, &count, procs.data());
     }
-    if (ret == kNvmlSuccess) {
+    if (ret == NvmlBridge::kNvmlSuccess) {
         for (unsigned int i = 0; i < count && i < procs.size(); ++i) {
             const std::uint32_t pid = static_cast<std::uint32_t>(procs[i].pid);
             const std::uint64_t rawMem = static_cast<std::uint64_t>(procs[i].usedGpuMemory);
@@ -147,16 +156,25 @@ bool NvmlBridge::ensureInitializedLocked() {
     if (m_initialized) {
         return true;
     }
-    if (m_attemptedInit) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_nextInitRetry) {
         return false;
     }
-    m_attemptedInit = true;
+
+    auto scheduleRetry = [&]() {
+        const auto delay = m_initBackoff;
+        const auto nextBackoff = std::min(delay * 2, kMaxInitBackoff);
+        shutdownLocked();
+        m_nextInitRetry = now + delay;
+        m_initBackoff = nextBackoff;
+    };
 
     m_handle = dlopen("libnvidia-ml.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!m_handle) {
         m_handle = dlopen("libnvidia-ml.so", RTLD_LAZY | RTLD_LOCAL);
     }
     if (!m_handle) {
+        scheduleRetry();
         return false;
     }
 
@@ -173,6 +191,8 @@ bool NvmlBridge::ensureInitializedLocked() {
                         m_getHandleByPciBusId);
     loadSymbol(m_handle, "nvmlDeviceGetName", m_getName);
     loadSymbol(m_handle, "nvmlDeviceGetUtilizationRates", m_getUtilizationRates);
+    loadSymbol(m_handle, "nvmlDeviceGetEncoderUtilization", m_getEncoderUtilization);
+    loadSymbol(m_handle, "nvmlDeviceGetDecoderUtilization", m_getDecoderUtilization);
     loadSymbol(m_handle, "nvmlDeviceGetMemoryInfo_v2", m_getMemoryInfoV2);
     loadSymbol(m_handle, "nvmlDeviceGetMemoryInfo", m_getMemoryInfoV1);
     loadSymbol(m_handle, "nvmlDeviceGetTemperature", m_getTemperature);
@@ -196,12 +216,13 @@ bool NvmlBridge::ensureInitializedLocked() {
     loadSymbol(m_handle, "nvmlDeviceGetProcessUtilization", m_getProcessUtilization);
 
     if (!hasInit || m_init() != kNvmlSuccess) {
-        shutdownLocked();
-        m_attemptedInit = true;
+        scheduleRetry();
         return false;
     }
 
     m_initialized = true;
+    m_nextInitRetry = {};
+    m_initBackoff = kMinInitBackoff;
     return true;
 }
 
@@ -245,6 +266,24 @@ bool NvmlBridge::queryDeviceByPciBusId(const QString& pciSlot, NvmlDeviceStats& 
         if (m_getUtilizationRates(dev, &util) == kNvmlSuccess) {
             out.gpuUtilPercent = static_cast<double>(util.gpu);
             out.memUtilPercent = static_cast<double>(util.memory);
+        }
+    }
+
+    if (m_getEncoderUtilization) {
+        unsigned int encUtil = 0;
+        unsigned int samplingUs = 0;
+        if (m_getEncoderUtilization(dev, &encUtil, &samplingUs) == kNvmlSuccess &&
+            encUtil <= 100U) {
+            out.gpuUtilPercent = std::max(out.gpuUtilPercent, static_cast<double>(encUtil));
+        }
+    }
+
+    if (m_getDecoderUtilization) {
+        unsigned int decUtil = 0;
+        unsigned int samplingUs = 0;
+        if (m_getDecoderUtilization(dev, &decUtil, &samplingUs) == kNvmlSuccess &&
+            decUtil <= 100U) {
+            out.gpuUtilPercent = std::max(out.gpuUtilPercent, static_cast<double>(decUtil));
         }
     }
 
@@ -322,6 +361,141 @@ bool NvmlBridge::queryDeviceByPciBusId(const QString& pciSlot, NvmlDeviceStats& 
     return true;
 }
 
+double NvmlBridge::extractSampleUtilPercent(
+    const NvmlProcessUtilizationSample& sample) noexcept {
+    bool hasValid = false;
+    unsigned int best = 0U;
+    for (const unsigned int v : {sample.smUtil, sample.encUtil, sample.decUtil}) {
+        if (v <= 100U) {
+            best = hasValid ? std::max(best, v) : v;
+            hasValid = true;
+        }
+    }
+    return hasValid ? static_cast<double>(best) : -1.0;
+}
+
+void NvmlBridge::applyProcessUtilizationResult(
+    const std::string& slotKey,
+    int nvmlRet,
+    const NvmlProcessUtilizationSample* samples,
+    std::size_t sampleCount,
+    const std::unordered_map<std::uint32_t, std::uint64_t>& activeProcMem,
+    std::uint64_t nowMs,
+    std::unordered_map<std::uint32_t, NvmlProcessMetrics>& out) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    applyProcessUtilizationResultLocked(
+        slotKey, nvmlRet, samples, sampleCount, activeProcMem, nowMs, out);
+}
+
+void NvmlBridge::applyProcessUtilizationResultLocked(
+    const std::string& slotKey,
+    int nvmlRet,
+    const NvmlProcessUtilizationSample* samples,
+    std::size_t sampleCount,
+    const std::unordered_map<std::uint32_t, std::uint64_t>& activeProcMem,
+    std::uint64_t nowMs,
+    std::unordered_map<std::uint32_t, NvmlProcessMetrics>& out) {
+    auto& slotCache = m_recentProcUtil[slotKey];
+    for (auto it = slotCache.begin(); it != slotCache.end();) {
+        if (nowMs < it->second.timestampMs || (nowMs - it->second.timestampMs) > kProcUtilCacheTtlMs) {
+            it = slotCache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    auto applyCachedForActive = [&](const std::unordered_map<std::uint32_t, double>* freshPids) {
+        for (const auto& [pid, _] : activeProcMem) {
+            if (freshPids && freshPids->find(pid) != freshPids->end()) {
+                continue;
+            }
+            if (const auto cit = slotCache.find(pid); cit != slotCache.end()) {
+                auto& entry = out[pid];
+                entry.pid = pid;
+                entry.smUtilPercent = std::max(entry.smUtilPercent, cit->second.utilPercent);
+            }
+        }
+    };
+
+    if (nvmlRet == kNvmlSuccess && samples) {
+        m_consecutiveNotFound[slotKey] = 0U;
+        unsigned long long maxTs = m_lastUtilTsUs[slotKey];
+        std::unordered_map<std::uint32_t, double> freshByPid;
+        for (std::size_t i = 0; i < sampleCount; ++i) {
+            const auto& s = samples[i];
+            if (s.timeStamp > maxTs) {
+                maxTs = s.timeStamp;
+            }
+            if (s.pid == 0) {
+                continue;
+            }
+            const double util = extractSampleUtilPercent(s);
+            if (util < 0.0) {
+                continue;
+            }
+            const auto pid = static_cast<std::uint32_t>(s.pid);
+            auto& fresh = freshByPid[pid];
+            fresh = std::max(fresh, util);
+        }
+        for (const auto& [pid, util] : freshByPid) {
+            auto& entry = out[pid];
+            entry.pid = pid;
+            entry.smUtilPercent = std::max(entry.smUtilPercent, util);
+            slotCache[pid] = CachedProcUtil{util, nowMs};
+        }
+        m_lastUtilTsUs[slotKey] = maxTs;
+        applyCachedForActive(&freshByPid);
+        return;
+    }
+
+    if (nvmlRet == kNvmlErrorNotFound) {
+        applyCachedForActive(nullptr);
+        if (!activeProcMem.empty()) {
+            auto& streak = m_consecutiveNotFound[slotKey];
+            ++streak;
+            if (streak >= kNotFoundResetThreshold) {
+                m_lastUtilTsUs[slotKey] = 0ULL;
+                streak = 0U;
+            }
+        }
+    }
+}
+
+void NvmlBridge::notifyAwakeSlots(const std::vector<std::string>& awakeSlots) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    notifyAwakeSlotsLocked(awakeSlots);
+}
+
+void NvmlBridge::notifyAwakeSlotsLocked(const std::vector<std::string>& awakeSlots) {
+    if (awakeSlots.empty()) {
+        m_lastUtilTsUs.clear();
+        m_consecutiveNotFound.clear();
+        m_recentProcUtil.clear();
+        return;
+    }
+    for (auto it = m_lastUtilTsUs.begin(); it != m_lastUtilTsUs.end();) {
+        if (it->first.starts_with("idx:")) {
+            ++it;
+            continue;
+        }
+        const bool isAwake =
+            std::find(awakeSlots.begin(), awakeSlots.end(), it->first) != awakeSlots.end();
+        if (!isAwake) {
+            m_consecutiveNotFound.erase(it->first);
+            m_recentProcUtil.erase(it->first);
+            it = m_lastUtilTsUs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+unsigned long long NvmlBridge::lastUtilTimestampForSlot(const std::string& slotKey) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_lastUtilTsUs.find(slotKey);
+    return (it != m_lastUtilTsUs.end()) ? it->second : 0ULL;
+}
+
 std::unordered_map<std::uint32_t, NvmlProcessMetrics>
 NvmlBridge::queryAllProcessMetrics(bool probeSleepingGpus) {
     std::unordered_map<std::uint32_t, NvmlProcessMetrics> out;
@@ -329,12 +503,16 @@ NvmlBridge::queryAllProcessMetrics(bool probeSleepingGpus) {
     const std::vector<std::string> awakeSlots =
         listAwakeNvidiaPciSlots(probeSleepingGpus, totalNvidiaCards);
     if (awakeSlots.empty()) {
+        notifyAwakeSlots(awakeSlots);
         return out;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
+    notifyAwakeSlotsLocked(awakeSlots);
     if (!ensureInitializedLocked()) {
         return out;
     }
+
+    const std::uint64_t nowMs = steadyNowMs();
 
     auto queryDeviceMetrics = [&](NvmlDevice dev, const std::string& tsKey) {
         std::unordered_map<std::uint32_t, std::uint64_t> procMem;
@@ -366,23 +544,9 @@ NvmlBridge::queryAllProcessMetrics(bool probeSleepingGpus) {
                 sampleCount = allocCount;
                 ret = m_getProcessUtilization(dev, samples.data(), &sampleCount, lastTs);
             }
-            if (ret == kNvmlSuccess) {
-                unsigned long long maxTs = lastTs;
-                for (unsigned int i = 0; i < sampleCount && i < samples.size(); ++i) {
-                    const auto& s = samples[i];
-                    if (s.timeStamp > maxTs) {
-                        maxTs = s.timeStamp;
-                    }
-                    if (s.pid == 0 || s.smUtil > 100U) {
-                        continue;
-                    }
-                    auto& entry = out[static_cast<std::uint32_t>(s.pid)];
-                    entry.pid = static_cast<std::uint32_t>(s.pid);
-                    entry.smUtilPercent = std::max(
-                        entry.smUtilPercent, static_cast<double>(s.smUtil));
-                }
-                m_lastUtilTsUs[tsKey] = maxTs;
-            }
+            const std::size_t validCount = std::min<std::size_t>(sampleCount, samples.size());
+            applyProcessUtilizationResultLocked(
+                tsKey, ret, samples.data(), validCount, procMem, nowMs, out);
         }
     };
 
@@ -425,7 +589,8 @@ void NvmlBridge::shutdownLocked() {
         m_shutdown();
     }
     m_initialized = false;
-    m_attemptedInit = false;
+    m_nextInitRetry = {};
+    m_initBackoff = kMinInitBackoff;
     m_init = nullptr;
     m_shutdown = nullptr;
     m_getCount = nullptr;
@@ -433,6 +598,8 @@ void NvmlBridge::shutdownLocked() {
     m_getHandleByPciBusId = nullptr;
     m_getName = nullptr;
     m_getUtilizationRates = nullptr;
+    m_getEncoderUtilization = nullptr;
+    m_getDecoderUtilization = nullptr;
     m_getMemoryInfoV2 = nullptr;
     m_getMemoryInfoV1 = nullptr;
     m_getTemperature = nullptr;
@@ -446,6 +613,8 @@ void NvmlBridge::shutdownLocked() {
     m_getGraphicsProcsV1 = nullptr;
     m_getProcessUtilization = nullptr;
     m_lastUtilTsUs.clear();
+    m_consecutiveNotFound.clear();
+    m_recentProcUtil.clear();
     if (m_handle) {
         dlclose(m_handle);
         m_handle = nullptr;
