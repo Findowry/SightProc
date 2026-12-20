@@ -11,6 +11,7 @@ class QAction;
 class QCloseEvent;
 class QComboBox;
 class QEvent;
+class QIcon;
 class QLabel;
 class QMenu;
 class QPushButton;
@@ -37,6 +38,8 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
+    [[nodiscard]] static QIcon resolveApplicationIcon();
+
 protected:
     void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
@@ -58,6 +61,7 @@ private:
     void connectSettingsSignals();
     void startWorkers();
     void shutdownWorkers();
+    void applyAppIcon();
     void updateStyleStatus();
 
     QTabWidget* m_tabs{nullptr};

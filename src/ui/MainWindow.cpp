@@ -30,6 +30,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
@@ -40,11 +41,23 @@
 
 namespace sysmon {
 
+QIcon MainWindow::resolveApplicationIcon() {
+    QIcon defaultIcon(QStringLiteral(":/icons/sightproc.svg"));
+    if (QIcon::hasThemeIcon(QStringLiteral("sightproc"))) {
+        defaultIcon = QIcon::fromTheme(QStringLiteral("sightproc"));
+    }
+    if (AppSettings::instance().useSystemThemeIcon()) {
+        return QIcon::fromTheme(QStringLiteral("utilities-system-monitor"), defaultIcon);
+    }
+    return defaultIcon;
+}
+
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
     setupUi();
     setupMenuBar();
     connectSettingsSignals();
+    applyAppIcon();
     retranslateUi();
     applyAllAppearances();
     m_displaySession = detectActiveDisplaySession(QGuiApplication::platformName());
@@ -226,6 +239,9 @@ void MainWindow::connectSettingsSignals() {
     connect(&s, &AppSettings::tableOpacityChanged, this, [this](int) {
         applyAllAppearances();
     });
+    connect(&s, &AppSettings::appIconChanged, this, [this](bool) {
+        applyAppIcon();
+    });
     connect(&s, &AppSettings::tabScaleChanged, this, [this](int tabIdx, int) {
         switch (tabIdx) {
         case 0:
@@ -250,7 +266,10 @@ void MainWindow::connectSettingsSignals() {
             m_performanceTab, &PerformanceTab::applyAppearance);
 
     connect(&s, &AppSettings::processPrefsChanged, this, [this]() {
-        m_treeModeAct->setChecked(AppSettings::instance().processTreeMode());
+        if (m_treeModeAct) {
+            const QSignalBlocker blocker(m_treeModeAct);
+            m_treeModeAct->setChecked(AppSettings::instance().processTreeMode());
+        }
         m_processesTab->applyProcessPrefs();
     });
 
@@ -532,6 +551,7 @@ void MainWindow::retranslateUi() {
 void MainWindow::changeEvent(QEvent* event) {
     if (event->type() == QEvent::StyleChange ||
         event->type() == QEvent::ThemeChange) {
+        applyAppIcon();
         if (m_applicationsTab) {
             m_applicationsTab->clearIconCache();
         }
@@ -558,14 +578,22 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 
+void MainWindow::applyAppIcon() {
+    const QIcon icon = resolveApplicationIcon();
+    QApplication::setWindowIcon(icon);
+    setWindowIcon(icon);
+}
+
 void MainWindow::updateStyleStatus() {
     const QStyle* activeStyle = QApplication::style();
     const QString styleName = activeStyle ? activeStyle->objectName() : QStringLiteral("unknown");
+    const QString qtVer = QString::fromLatin1(qVersion());
 
     if (!m_hasLastSnapshot) {
         statusBar()->showMessage(
-            trText("Starting telemetry — Style: %1", "Telemetri başlatılıyor — Stil: %1")
-                .arg(styleName));
+            trText("Starting telemetry — Style: %1  |  Qt %2",
+                   "Telemetri başlatılıyor — Stil: %1  |  Qt %2")
+                .arg(styleName, qtVer));
         return;
     }
 
@@ -577,7 +605,7 @@ void MainWindow::updateStyleStatus() {
         : QStringLiteral("  |  %1").arg(m_displaySession);
 
     statusBar()->showMessage(
-        QStringLiteral("CPU: %1  |  %2: %3 / %4 (%5)  |  %6: %7%8%9")
+        QStringLiteral("CPU: %1  |  %2: %3 / %4 (%5)  |  %6: %7%8%9  |  Qt %10")
             .arg(fmt::formatPercent(m_lastSnapshot.cpu.totalUsagePercent),
                  trText("RAM", "Bellek"),
                  fmt::formatBytes(m_lastSnapshot.memory.usedBytes),
@@ -586,7 +614,8 @@ void MainWindow::updateStyleStatus() {
                  trText("Style", "Stil"),
                  styleName,
                  sessionSuffix,
-                 pausedTag));
+                 pausedTag,
+                 qtVer));
 }
 
 } // namespace sysmon

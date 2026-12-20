@@ -59,6 +59,9 @@ public:
     [[nodiscard]] int tableOpacityPercent() const noexcept { return m_tableOpacityPercent; }
     void setTableOpacityPercent(int percent, bool persistImmediately = false);
 
+    [[nodiscard]] bool useSystemThemeIcon() const noexcept { return m_useSystemThemeIcon; }
+    void setUseSystemThemeIcon(bool enabled);
+
     [[nodiscard]] int tabScalePercent(int tabIndex) const noexcept;
     void setTabScalePercent(int tabIndex, int percent, bool persistImmediately = false);
     void resetTabScale(int tabIndex);
@@ -120,6 +123,7 @@ signals:
     void refreshIntervalChanged(int ms);
     void probeSleepingGpusChanged(bool enabled);
     void tableOpacityChanged(int percent);
+    void appIconChanged(bool useSystemThemeIcon);
     void tabScaleChanged(int tabIndex, int percent);
     void chartAppearanceChanged();
     void performanceExtrasChanged();
@@ -141,6 +145,7 @@ private:
     int m_refreshIntervalMs{1000};
     bool m_probeSleepingGpus{false};
     int m_tableOpacityPercent{25};
+    bool m_useSystemThemeIcon{false};
     int m_tabScales[4]{115, 135, 100, 100};
 
     ColorPreset m_colorPreset{ColorPreset::Vibrant};

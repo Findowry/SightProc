@@ -64,6 +64,10 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
             this, &PreferencesDialog::syncFromSettings);
     connect(&AppSettings::instance(), &AppSettings::tableOpacityChanged,
             this, &PreferencesDialog::syncFromSettings);
+    connect(&AppSettings::instance(), &AppSettings::appIconChanged,
+            this, &PreferencesDialog::syncFromSettings);
+    connect(&AppSettings::instance(), &AppSettings::processPrefsChanged,
+            this, &PreferencesDialog::syncFromSettings);
 }
 
 void PreferencesDialog::setupUi() {
@@ -125,6 +129,9 @@ void PreferencesDialog::setupUi() {
         m_blurNoticeLabel->setFont(nf);
     }
     appLayout->addWidget(m_blurNoticeLabel);
+
+    m_useSystemIconCheck = new QCheckBox(appPage);
+    appLayout->addWidget(m_useSystemIconCheck);
 
     m_scaleHintLabel = new QLabel(appPage);
     m_scaleHintLabel->setWordWrap(true);
@@ -290,6 +297,11 @@ void PreferencesDialog::setupUi() {
     connect(m_opacitySlider, &QSlider::sliderReleased, this, []() {
         AppSettings::instance().flushPendingSaves();
     });
+    connect(m_useSystemIconCheck, &QCheckBox::toggled, this, [this](bool on) {
+        if (!m_syncing) {
+            AppSettings::instance().setUseSystemThemeIcon(on);
+        }
+    });
     connect(m_applyPresetBtn, &QPushButton::clicked, this, [this]() {
         const auto preset = static_cast<AppSettings::ColorPreset>(
             m_presetCombo->currentData().toInt());
@@ -358,6 +370,7 @@ void PreferencesDialog::syncFromSettings() {
 
     m_opacitySlider->setValue(s.tableOpacityPercent());
     m_opacityValLabel->setText(QStringLiteral("%1%").arg(s.tableOpacityPercent()));
+    m_useSystemIconCheck->setChecked(s.useSystemThemeIcon());
 
     for (int i = 0; i < 4; ++i) {
         const int sc = s.tabScalePercent(i);
@@ -406,6 +419,12 @@ void PreferencesDialog::retranslateUi() {
     m_blurNoticeLabel->setText(
         trText("The theme you are using must support background blur.",
                "Kullandığınız temanın bulanıklaştırma özelliğine sahip olması gerekmektedir."));
+    m_useSystemIconCheck->setText(
+        trText("Use system theme icon (utilities-system-monitor)",
+               "Sistem teması ikonunu kullan (utilities-system-monitor)"));
+    m_useSystemIconCheck->setToolTip(
+        trText("Uses the active icon theme's utilities-system-monitor icon instead of the built-in SightProc SVG icon (falls back automatically if unavailable).",
+               "Yerleşik SightProc SVG ikonu yerine etkin simge temasının utilities-system-monitor ikonunu kullanır (temada yoksa otomatik olarak varsayılan ikona döner)."));
     m_scaleHintLabel->setText(
         trText("Each tab remembers its own independent size scale. Tip: Hold Ctrl + Mouse Wheel inside any tab to resize it live.",
                "Her sekme kendi bağımsız boyut ölçeğini saklar. İpucu: Herhangi bir sekmede Ctrl + Fare Tekerleği ile anlık boyutlandırabilirsiniz."));

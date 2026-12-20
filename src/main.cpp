@@ -262,14 +262,11 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationVersion(QStringLiteral(SIGHTPROC_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("sightproc"));
 
-    QIcon appIcon(QStringLiteral(":/icons/sightproc.svg"));
-    if (QIcon::hasThemeIcon(QStringLiteral("sightproc"))) {
-        appIcon = QIcon::fromTheme(QStringLiteral("sightproc"));
-    }
-    QApplication::setWindowIcon(appIcon);
-
-    // Başlangıçta kayıtlı tercihleri (dil, yenileme aralığı ve ölçekler dahil) yükle
+    // Başlangıçta kayıtlı tercihleri (dil, ikon, yenileme aralığı ve ölçekler dahil) yükle
     (void)sysmon::AppSettings::instance();
+
+    const QIcon appIcon = sysmon::MainWindow::resolveApplicationIcon();
+    QApplication::setWindowIcon(appIcon);
 
     sysmon::MainWindow window;
     window.setWindowIcon(appIcon);

@@ -186,6 +186,7 @@ void AppSettings::load() {
 
     m_tableOpacityPercent = std::clamp(
         s.value(QStringLiteral("appearance/tableOpacity"), 25).toInt(), 0, 100);
+    m_useSystemThemeIcon = s.value(QStringLiteral("appearance/useSystemThemeIcon"), false).toBool();
 
     for (int i = 0; i < 4; ++i) {
         const int def = defaultTabScalePercent(i);
@@ -297,6 +298,15 @@ void AppSettings::setTableOpacityPercent(int percent, bool persistImmediately) {
         scheduleSave(key, clamped);
     }
     emit tableOpacityChanged(clamped);
+}
+
+void AppSettings::setUseSystemThemeIcon(bool enabled) {
+    if (m_useSystemThemeIcon == enabled) {
+        return;
+    }
+    m_useSystemThemeIcon = enabled;
+    writeImmediate(QStringLiteral("appearance/useSystemThemeIcon"), enabled);
+    emit appIconChanged(enabled);
 }
 
 int AppSettings::defaultTabScalePercent(int tabIndex) noexcept {

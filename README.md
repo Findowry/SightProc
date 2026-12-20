@@ -58,13 +58,13 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
   - Multi-series `hwmon` thermal sensor selection: plot specific temperature sensors together on the main chart from either the sensor table checkboxes or **+ Select Sensors**.
   - Additional per-device indicator charts separated by resizable vertical splitters (`QSplitter`) and customizable technical spec rows.
   - Optional smooth-sliding chart updates matched to the active refresh rate and floating numeric hover callouts.
-  - GPU monitoring reads `/sys/class/drm` and loads `libnvidia-ml.so.1` dynamically at runtime via `dlopen` (using NVML `_v2`/`_v3` ABI structures), with sleeping dGPUs (`D3cold`) (NVIDIA and AMD) left unpolled unless explicitly enabled.
+  - GPU monitoring reads `/sys/class/drm` (including Intel `i915`/`xe`, `amdgpu`, and multi-GPU hybrid setups) and loads `libnvidia-ml.so.1` dynamically at runtime via `dlopen` (using NVML `_v2`/`_v3` ABI structures with SM/NVENC/NVDEC utilization), with sleeping discrete GPUs (`D3cold`) left unpolled unless explicitly enabled.
 
 - **Applications Tab**
   - Groups desktop applications using `.desktop` entries and `cgroup` hierarchy, summing per-app **CPU %**, **Memory (RAM)**, **Private Memory**, **Shared Memory**, **Disk I/O**, **TCP Network**, **GPU %**, and **VRAM**.
 
 - **Processes Tab**
-  - Reads `/proc` across the full system process table with expandable PPID tree hierarchy (`ProcessTreeModel`) or flat list view, desktop icon resolution, and full binary/script name restoration beyond Linux's 15-byte `comm` limit.
+  - Reads `/proc` across the full system process table with a one-click **Tree View** toggle button (synced with **View → Process Tree View**) for expandable PPID tree hierarchy (`ProcessTreeModel`) or flat list view, desktop icon resolution, and full binary/script name restoration beyond Linux's 15-byte `comm` limit.
   - Uses hybrid incremental model updates (`beginInsertRows`, `beginRemoveRows`, `dataChanged`) to avoid full table resets on routine process churn, falling back safely to a reset on mode switches, PID reuse, or reparenting.
   - Full process control via context menu: all standard POSIX/Linux signals (1–31), custom `nice` priority (`-20..19`), and `pkexec` elevation when needed—protected against PID reuse using `pidfd_open`/`pidfd_send_signal` and `/proc/[pid]/stat` `starttime` verification.
   - Includes live search, quick filters, and a **Details...** dialog exposing `/proc` memory breakdowns, environment variables, open file descriptors/sockets, and more.
@@ -74,8 +74,8 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
 
 - **Preferences & Desktop Integration**
   - Configurable refresh interval in the `500 ms–5 s` range (`500 ms`, `1 s`, `2 s`, `3 s` selectable in the UI); `500–5000 ms` supported.
-  - Instant English and Turkish UI switching persisted alongside scale factors. (`Ctrl` + Mouse Wheel per tab)
-  - Status bar displays the active Qt style alongside the detected display session compositor or window manager (`<comm> (Wayland)` via `SO_PEERCRED` or `<comm> (X11)` via dynamically loaded `libX11.so.6` `_NET_WM_PID`).
+  - Instant English and Turkish UI switching persisted alongside scale factors (`Ctrl` + Mouse Wheel per tab) and an optional setting to use your active desktop icon theme's `utilities-system-monitor` icon.
+  - Status bar displays the active Qt style, detected display session compositor or window manager (`<comm> (Wayland)` via `SO_PEERCRED` or `<comm> (X11)` via dynamically loaded `libX11.so.6` `_NET_WM_PID`), and the runtime Qt version (`qVersion()`).
   - Customizing the colors under performance tab is supported.
   - Config files are saved under $XDG_CONFIG_HOME (mostly `~/.config/sightproc/sightproc.conf`)
    I love XDG standards.
@@ -89,26 +89,34 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
 
 ## Installation
 
-### AppImage for Systems with Qt installed (x86_64)
+All prebuilt binaries are compiled on **Debian 12 Bookworm (`glibc 2.36+` / Qt 6.4.2 ABI)** using **System-Qt** (no bundled Qt libraries), so SightProc uses your system's native Qt 6.4+ libraries and active desktop theme (`Breeze`, `Oxygen`, `Kvantum`, `qt6ct`, etc.). This is intentional because the other way, SightProc doesn't respect your system theme. 
 
-This version requires glibc 2.39 or upper, libstdc+++ and Qt6 version 6.10+ installed (including qt6-svg for the SVG icon) on your system to work. Download `SightProc-x86_64.AppImage` from the [GitHub Releases](https://github.com/Findowry/SightProc/releases) page, mark it executable, and run:
+> [!NOTE]
+> If you still want a SightProc AppImage build with Qt libraries bundled in it, you can look at v1.2.0 and older versions. These builds won't be created anymore, **and since these are older versions don't have latest fixes, patches and features it's definitely not recommended to use these versions.**
+
+**Runtime requirement:** `glibc >= 2.36`, `libstdc++`, and system **Qt 6.4+** (`qt6-base` and `qt6-svg` — on Debian/Ubuntu: `libqt6widgets6` + `libqt6svg6`, on Fedora: `qt6-qtbase-gui` + `qt6-qtsvg`, on Arch: `qt6-base` + `qt6-svg`).
+
+### System-Qt AppImage (`x86_64`)
+
+Download `SightProc-<version>-x86_64.AppImage` (and optionally `SHA256SUMS.txt`) from the [GitHub Releases](https://github.com/Findowry/SightProc/releases) page, mark it executable, and run:
 
 ```bash
-chmod +x SightProc-x86_64.AppImage
-./SightProc-x86_64.AppImage
+chmod +x SightProc-v1.3.0-x86_64.AppImage
+./SightProc-v1.3.0-x86_64.AppImage
 ```
 
-### AppImage for Legacy Systems without Qt 6.10+ installed and runs under glibc 2.39 (2.35-2.38) (x86_64)
-Download `SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage` from the [GitHub Releases](https://github.com/Findowry/SightProc/releases) page, mark it executable, and run:
+### Portable `.tar.xz` Archive (`x86_64`)
+
+If you prefer not to use AppImage/FUSE, download `SightProc-<version>-linux-x86_64.tar.xz` from [GitHub Releases](https://github.com/Findowry/SightProc/releases), extract it (contains a self-contained `SightProc-<version>-linux-x86_64/usr` tree), and run or install into `/usr/local`:
+
 ```bash
-chmod +x SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
-./SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
+tar -xJf SightProc-v1.3.0-linux-x86_64.tar.xz
+./SightProc-v1.3.0-linux-x86_64/usr/bin/sightproc
 ```
-**Important:** GitHub Actions started deprecating `ubuntu-22.04` on 2026-09-17 (retires 2027-04-17). I will keep this version and release new versions for glibc 2.35 legacy AppImage compatibility until March 2027. It is built from the exact same source code (using `-DSIGHTPROC_LEGACY_BUILD=ON` only for the About dialog notice) with Qt 6.9 libraries bundled in, so it works on systems without Qt 6.10+ or with older glibc (`2.35–2.38`). This version also has Qt libraries bundled in it, so it'll work almost everywhere. **This version doesn't offer any proper customization, and it comes with Fusion.** This is against my principles and project's philosophy but I'll maintain it for systems that don't have Qt alongside systems with older glibc versions until March 2027.
 
 ### Arch Linux (`PKGBUILD`)
 
-An Arch Linux package definition is provided at [`packaging/PKGBUILD`](packaging/PKGBUILD). To build and install locally from the release tarball (or adapt `source` for a local checkout):
+An AUR-ready `PKGBUILD` is provided at [`packaging/PKGBUILD`](packaging/PKGBUILD) and attached to each GitHub Release. To build, test, and install locally:
 
 ```bash
 cd packaging
@@ -118,7 +126,7 @@ If this doesn't work, try this after entering the packaging directory:
 ```bash
 BUILDDIR=/tmp/sightproc-build makepkg -si
 ```
-
+This app is currently not on AUR because I don't have an AUR account, and since they temporarily stopped account creation since June-July 2026, and still didn't open it due to attacks, I can't upload it to AUR. Yes, 2026 is nearly ending yet we are still waiting.
 ### Build from Source (CMake + Ninja)
 
 SightProc requires a C++20 compiler (such as G++ or Clang++), CMake (`>= 3.22`), Ninja, and Qt 6 (`>= 6.4`, `Qt6::Widgets` + `Qt6::Svg`; `Qt6::Test` if running tests). Qt 6.4–6.9 and Qt 6.10+ are both supported automatically with no extra flags.

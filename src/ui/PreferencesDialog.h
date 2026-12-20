@@ -47,6 +47,7 @@ private:
     QSlider* m_opacitySlider{nullptr};
     QLabel* m_opacityValLabel{nullptr};
     QLabel* m_blurNoticeLabel{nullptr};
+    QCheckBox* m_useSystemIconCheck{nullptr};
     QLabel* m_scaleHintLabel{nullptr};
     QLabel* m_tabScaleNames[4]{};
     QSlider* m_tabScaleSliders[4]{};

@@ -27,6 +27,8 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSignalBlocker>
+#include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
 
@@ -181,6 +183,14 @@ void ProcessesTab::setupUi() {
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setClearButtonEnabled(true);
 
+    m_treeModeBtn = new QToolButton(this);
+    m_treeModeBtn->setCheckable(true);
+    m_treeModeBtn->setAutoRaise(false);
+    m_treeModeBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_treeModeBtn->setIcon(QIcon::fromTheme(
+        QStringLiteral("view-list-tree"),
+        QIcon::fromTheme(QStringLiteral("view-list-details"))));
+
     m_filterCombo = new QComboBox(this);
     m_filterCombo->addItem(QString(), static_cast<int>(ProcessFilterProxyModel::QuickFilter::All));
     m_filterCombo->addItem(QString(), static_cast<int>(ProcessFilterProxyModel::QuickFilter::CurrentUser));
@@ -190,6 +200,7 @@ void ProcessesTab::setupUi() {
     m_countLabel = new QLabel(this);
 
     topBar->addWidget(m_searchEdit, 1);
+    topBar->addWidget(m_treeModeBtn);
     topBar->addWidget(m_filterCombo);
     topBar->addWidget(m_countLabel);
     rootLayout->addLayout(topBar);
@@ -277,6 +288,9 @@ void ProcessesTab::setupUi() {
         }
         updateCountLabel();
     });
+    connect(m_treeModeBtn, &QToolButton::toggled, this, [](bool on) {
+        AppSettings::instance().setProcessTreeMode(on);
+    });
     connect(m_filterCombo, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int index) {
                 const auto filter = static_cast<ProcessFilterProxyModel::QuickFilter>(
@@ -317,6 +331,10 @@ void ProcessesTab::applyAppearance() {
 void ProcessesTab::applyProcessPrefs() {
     const auto& s = AppSettings::instance();
     const bool tree = s.processTreeMode();
+    if (m_treeModeBtn) {
+        const QSignalBlocker blocker(m_treeModeBtn);
+        m_treeModeBtn->setChecked(tree);
+    }
     m_treeView->setRootIsDecorated(tree);
     m_treeView->setItemsExpandable(tree);
     m_model->setTreeMode(tree);
@@ -327,6 +345,11 @@ void ProcessesTab::retranslateUi() {
     m_searchEdit->setPlaceholderText(
         trText("Search process name, PID, user or command...",
                "Süreç adı, PID, kullanıcı veya komut ara..."));
+
+    m_treeModeBtn->setText(trText("Tree View", "Ağaç Görünümü"));
+    m_treeModeBtn->setToolTip(
+        trText("Toggle between hierarchical process tree and flat list view",
+               "Hiyerarşik süreç ağacı ve düz liste görünümü arasında geçiş yap"));
 
     m_filterCombo->setItemText(0, trText("All", "Tümü"));
     m_filterCombo->setItemText(1, trText("My Processes", "Kullanıcı Süreçlerim"));
@@ -363,6 +386,11 @@ void ProcessesTab::clearIconCache() {
 void ProcessesTab::changeEvent(QEvent* event) {
     if (event->type() == QEvent::StyleChange || event->type() == QEvent::ThemeChange) {
         clearIconCache();
+        if (m_treeModeBtn) {
+            m_treeModeBtn->setIcon(QIcon::fromTheme(
+                QStringLiteral("view-list-tree"),
+                QIcon::fromTheme(QStringLiteral("view-list-details"))));
+        }
     }
     QWidget::changeEvent(event);
 }

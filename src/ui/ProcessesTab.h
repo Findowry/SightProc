@@ -17,6 +17,7 @@ class QLineEdit;
 class QModelIndex;
 class QPoint;
 class QPushButton;
+class QToolButton;
 class QTreeView;
 
 namespace sysmon {
@@ -76,6 +77,7 @@ private:
     void restoreExpandedPids(const QModelIndex& parent);
 
     QLineEdit* m_searchEdit{nullptr};
+    QToolButton* m_treeModeBtn{nullptr};
     QComboBox* m_filterCombo{nullptr};
     QLabel* m_countLabel{nullptr};
 
