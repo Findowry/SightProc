@@ -1,4 +1,4 @@
-name: Release AppImage
+name: Release
 
 on:
   push:
@@ -10,37 +10,37 @@ permissions:
 
 jobs:
   build-normal:
-    name: Build SightProc AppImage (System-Qt / Full Theming)
+    name: Build SightProc (Debian Bookworm / Qt 6.4.2 / glibc 2.36)
     runs-on: ubuntu-24.04
+    container: debian:bookworm
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install system build dependencies
+      - name: Install Debian Bookworm build and packaging dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
             build-essential \
             cmake \
             ninja-build \
             wget \
+            file \
+            binutils \
+            xz-utils \
+            qt6-base-dev \
+            qt6-svg-dev \
             libgl1-mesa-dev \
             libegl1-mesa-dev \
             libxkbcommon-dev \
-            libwayland-dev
+            libwayland-dev \
+            desktop-file-utils
 
-      - name: Install Qt 6.10
-        id: install-qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.10.*'
-          host: 'linux'
-          target: 'desktop'
-          arch: 'linux_gcc_64'
-          cache: true
-
-      - name: Configure, build, and test SightProc
+      - name: Configure, build, test, and install SightProc
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
@@ -52,9 +52,62 @@ jobs:
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
           DESTDIR="$PWD/AppDir" cmake --install build
+          desktop-file-validate AppDir/usr/share/applications/sightproc.desktop
+
+      - name: Verify ELF ABI, RPATH, and System-Qt cleanliness
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="AppDir/usr/bin/sightproc"
+          VER_OUT="$(readelf -V "$BIN")"
+          DYN_OUT="$(readelf -d "$BIN")"
+
+          if printf '%s\n' "$VER_OUT" | grep -qE 'Qt_6\.([5-9]|[1-9][0-9]+)|Qt_6_PRIVATE_API'; then
+            echo "ERROR: Forbidden Qt ABI symbol detected in $BIN!" >&2
+            printf '%s\n' "$VER_OUT" | grep -E 'Qt_6\.([5-9]|[1-9][0-9]+)|Qt_6_PRIVATE_API' >&2
+            exit 1
+          fi
+
+          if printf '%s\n' "$DYN_OUT" | grep -qE '\((RPATH|RUNPATH)\)'; then
+            echo "ERROR: Forbidden RPATH/RUNPATH detected in $BIN!" >&2
+            printf '%s\n' "$DYN_OUT" | grep -E '\((RPATH|RUNPATH)\)' >&2
+            exit 1
+          fi
+
+          if [ -n "$(find AppDir \( -name 'libQt6*' -o -name 'qt.conf' \))" ]; then
+            echo "ERROR: Bundled Qt libraries or qt.conf found in AppDir!" >&2
+            find AppDir \( -name 'libQt6*' -o -name 'qt.conf' \) >&2
+            exit 1
+          fi
+
+          MAX_GLIBC="$(printf '%s\n' "$VER_OUT" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -V | tail -n 1 || true)"
+          MAX_GLIBCXX="$(printf '%s\n' "$VER_OUT" | grep -oE 'GLIBCXX_[0-9]+(\.[0-9]+)+' | sort -V | tail -n 1 || true)"
+          MAX_QT6="$(printf '%s\n' "$VER_OUT" | grep -oE 'Qt_6(\.[0-9]+)*' | sort -V | tail -n 1 || true)"
+
+          echo "ELF ABI summary for $BIN:"
+          echo "  Highest GLIBC   : ${MAX_GLIBC:-none}"
+          echo "  Highest GLIBCXX : ${MAX_GLIBCXX:-none}"
+          echo "  Highest Qt6     : ${MAX_QT6:-none}"
+
+      - name: Package portable tar.xz archive
+        shell: bash
+        env:
+          TAG_OR_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          STAGE_NAME="SightProc-${TAG_OR_VERSION}-linux-x86_64"
+          TARBALL="${STAGE_NAME}.tar.xz"
+          rm -rf tarball_stage
+          mkdir -p "tarball_stage/${STAGE_NAME}"
+          cp -a AppDir/usr "tarball_stage/${STAGE_NAME}/usr"
+          tar -C tarball_stage -cJf "$TARBALL" "$STAGE_NAME"
+          tar -tJf "$TARBALL" | grep -q "^${STAGE_NAME}/usr/bin/sightproc$"
+          ls -lh "$TARBALL"
 
       - name: Prepare System-Qt AppDir
+        shell: bash
         run: |
+          set -euo pipefail
           cp AppDir/usr/share/applications/sightproc.desktop AppDir/SightProc.desktop
           cp AppDir/usr/share/icons/hicolor/scalable/apps/sightproc.svg AppDir/sightproc.svg
           cat <<'EOF' > AppDir/AppRun
@@ -65,144 +118,77 @@ jobs:
           chmod +x AppDir/AppRun
           test -z "$(find AppDir \( -name 'libQt6*' -o -name 'qt.conf' \))"
 
-      - name: Download appimagetool
+      - name: Download and verify pinned appimagetool
+        shell: bash
+        env:
+          APPIMAGETOOL_VERSION: '1.9.1'
+          APPIMAGETOOL_SHA256: 'e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03'
         run: |
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          set -euo pipefail
+          wget -q -O appimagetool-x86_64.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" 'appimagetool-x86_64.AppImage' | sha256sum -c -
           chmod +x appimagetool-x86_64.AppImage
 
-      - name: Build SightProc-x86_64.AppImage
+      - name: Build System-Qt AppImage
+        shell: bash
         env:
           ARCH: 'x86_64'
           APPIMAGE_EXTRACT_AND_RUN: '1'
           VERSION: ${{ github.ref_name }}
+          TAG_OR_VERSION: ${{ github.ref_name }}
         run: |
-          ./appimagetool-x86_64.AppImage AppDir SightProc-x86_64.AppImage
-          test -f SightProc-x86_64.AppImage
-          ls -lh SightProc-x86_64.AppImage
+          set -euo pipefail
+          APPIMAGE="SightProc-${TAG_OR_VERSION}-x86_64.AppImage"
+          ./appimagetool-x86_64.AppImage AppDir "$APPIMAGE"
+          test -f "$APPIMAGE"
+          file "$APPIMAGE"
+          ls -lh "$APPIMAGE"
 
-      - name: Upload System-Qt AppImage artifact
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: sightproc-appimage-normal
-          path: SightProc-x86_64.AppImage
-          if-no-files-found: error
-          retention-days: 1
-
-  build-legacy:
-    name: Build SightProc Legacy AppImage (Ubuntu 22.04 / Qt 6.9 / glibc 2.35)
-    # GitHub started deprecating ubuntu-22.04 on 2026-09-17 (retires 2027-04-17).
-    # Keeping it for glibc 2.35 legacy AppImage compatibility until ubuntu-22.04 retires.
-    runs-on: ubuntu-22.04
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Install system build and Qt runtime dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            ninja-build \
-            patchelf \
-            wget \
-            libgl1-mesa-dev \
-            libegl1-mesa-dev \
-            libxkbcommon-dev \
-            libxcb-cursor0 \
-            libwayland-dev
-
-      - name: Install Qt 6.9
-        id: install-qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.9.*'
-          host: 'linux'
-          target: 'desktop'
-          arch: 'linux_gcc_64'
-          cache: true
-
-      - name: Configure, build, and test SightProc (Legacy)
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DSIGHTPROC_LEGACY_BUILD=ON \
-            -DBUILD_TESTING=ON
-          cmake --build build --parallel
-          ctest --test-dir build --output-on-failure
-          DESTDIR="$PWD/AppDir" cmake --install build
-
-      - name: Download linuxdeploy and Qt plugin
-        run: |
-          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
-          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
-
-      - name: Build SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-          EXTRA_QT_MODULES: 'svg;waylandcompositor'
-          LDAI_OUTPUT: 'SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage'
-          VERSION: ${{ github.ref_name }}
-        run: |
-          export QMAKE="${{ steps.install-qt.outputs.qt-root-dir }}/bin/qmake"
-          if [ ! -x "$QMAKE" ]; then
-            QMAKE="$(command -v qmake6 || command -v qmake)"
-          fi
-          QT_PLUGINS_DIR="$("$QMAKE" -query QT_INSTALL_PLUGINS)"
-          WAYLAND_PLUGINS=()
-          for plugin in "$QT_PLUGINS_DIR"/platforms/libqwayland*.so; do
-            if [ -f "$plugin" ]; then
-              WAYLAND_PLUGINS+=("$(basename "$plugin")")
-            fi
-          done
-          if [ "${#WAYLAND_PLUGINS[@]}" -gt 0 ]; then
-            EXTRA_PLATFORM_PLUGINS="$(IFS=';'; echo "${WAYLAND_PLUGINS[*]}")"
-            export EXTRA_PLATFORM_PLUGINS
-          fi
-          echo "Detected Wayland platform plugins: ${EXTRA_PLATFORM_PLUGINS:-<none>}"
-          ./linuxdeploy-x86_64.AppImage \
-            --appdir AppDir \
-            --executable AppDir/usr/bin/sightproc \
-            --desktop-file AppDir/usr/share/applications/sightproc.desktop \
-            --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/sightproc.svg \
-            --plugin qt \
-            --output appimage
-          test -f SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
-          ls -lh SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
-
-      - name: Upload Legacy AppImage artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: sightproc-appimage-legacy
-          path: SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
+          name: sightproc-release-assets
+          path: |
+            SightProc-${{ github.ref_name }}-x86_64.AppImage
+            SightProc-${{ github.ref_name }}-linux-x86_64.tar.xz
           if-no-files-found: error
           retention-days: 1
 
   release:
     name: Publish GitHub Release
-    needs: [build-normal, build-legacy]
+    needs: [build-normal]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
-      - name: Download built AppImage artifacts
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download built release artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: sightproc-appimage-*
+          name: sightproc-release-assets
           path: dist
-          merge-multiple: true
 
-      - name: Verify AppImage files
+      - name: Verify artifacts and generate SHA256SUMS.txt
+        shell: bash
+        env:
+          TAG_OR_VERSION: ${{ github.ref_name }}
         run: |
-          test -f dist/SightProc-x86_64.AppImage
-          test -f dist/SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
-          ls -lh dist/
+          set -euo pipefail
+          APPIMAGE="SightProc-${TAG_OR_VERSION}-x86_64.AppImage"
+          TARBALL="SightProc-${TAG_OR_VERSION}-linux-x86_64.tar.xz"
+          test -f "dist/${APPIMAGE}"
+          test -f "dist/${TARBALL}"
+          test -f "packaging/PKGBUILD"
+          (
+            cd dist
+            sha256sum "$APPIMAGE" "$TARBALL" > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/ packaging/PKGBUILD
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
@@ -210,5 +196,7 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/SightProc-x86_64.AppImage
-            dist/SightProc-x86_64-glibc2.35-qt6.9-ubuntu22.04-legacy-nocustomizability.AppImage
+            dist/SightProc-${{ github.ref_name }}-x86_64.AppImage
+            dist/SightProc-${{ github.ref_name }}-linux-x86_64.tar.xz
+            dist/SHA256SUMS.txt
+            packaging/PKGBUILD

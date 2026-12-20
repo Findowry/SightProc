@@ -2,42 +2,36 @@ name: CI
 
 on:
   push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: ${{ matrix.name }}
+  debian-bookworm:
+    name: Debian Bookworm (Qt 6.4.2 — ASan/UBSan + Release + Smoke + Zero-QSS)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Debug (ASan + UBSan)
-            preset: debug-asan-ubsan
-            build_type: Debug
-            cxx_flags: '-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic'
-            linker_flags: '-fsanitize=address,undefined'
-            run_smoke: true
-            validate_desktop: false
-          - name: Release
-            preset: release
-            build_type: Release
-            cxx_flags: '-Wall -Wextra -Wpedantic'
-            linker_flags: ''
-            run_smoke: false
-            validate_desktop: true
+    container: debian:bookworm
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Install build and test dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
             build-essential \
             cmake \
             ninja-build \
@@ -46,37 +40,124 @@ jobs:
             desktop-file-utils \
             libgl1-mesa-dev \
             libegl1-mesa-dev \
-            libxkbcommon-dev
+            libxkbcommon-dev \
+            libwayland-dev
 
-      - name: Configure SightProc
+      - name: Enforce Zero-QSS rule
+        shell: bash
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+          set -euo pipefail
+          if grep -rn "setStyleSheet" src/ tests/; then
+            echo "ERROR: setStyleSheet usage detected (Zero-QSS policy violation)." >&2
+            exit 1
+          fi
+
+      - name: Configure and build Debug (ASan + UBSan)
+        run: |
+          cmake -B build-debug -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
             -DBUILD_TESTING=ON \
-            -DCMAKE_CXX_FLAGS="${{ matrix.cxx_flags }}" \
-            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.linker_flags }}"
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-debug --parallel
 
-      - name: Build SightProc and unit tests
-        run: cmake --build build --parallel
-
-      - name: Run unit tests (CTest)
+      - name: Run unit tests (Debug ASan + UBSan)
         env:
           QT_QPA_PLATFORM: offscreen
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build-debug --output-on-failure
 
-      - name: Run CLI smoke tests under sanitizers
-        if: ${{ matrix.run_smoke }}
-        env:
-          QT_QPA_PLATFORM: offscreen
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
-          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      - name: Configure and build Release
         run: |
-          ./build/sightproc --dump-telemetry
-          ./build/sightproc --dump-processes
-          ./build/sightproc --dump-services
+          cmake -B build-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic"
+          cmake --build build-release --parallel
+
+      - name: Run unit tests (Release)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build-release --output-on-failure
+
+      - name: Run CLI smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          ./build-release/sightproc --dump-telemetry
+          ./build-release/sightproc --dump-processes
+          ./build-release/sightproc --dump-services
 
       - name: Validate desktop entry
-        if: ${{ matrix.validate_desktop }}
+        run: desktop-file-validate sightproc.desktop
+
+  fedora:
+    name: Fedora (latest — Release + CTest)
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install build and test dependencies
+        run: |
+          dnf install -y \
+            cmake \
+            ninja-build \
+            gcc-c++ \
+            qt6-qtbase-devel \
+            qt6-qtsvg-devel \
+            mesa-libGL-devel \
+            desktop-file-utils
+
+      - name: Configure and build Release
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic"
+          cmake --build build --parallel
+
+      - name: Run unit tests (Release)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Validate desktop entry
+        run: desktop-file-validate sightproc.desktop
+
+  archlinux:
+    name: Arch Linux (base-devel — Release + CTest)
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install build and test dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            cmake \
+            ninja \
+            qt6-base \
+            qt6-svg \
+            desktop-file-utils
+
+      - name: Configure and build Release
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic"
+          cmake --build build --parallel
+
+      - name: Run unit tests (Release)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Validate desktop entry
         run: desktop-file-validate sightproc.desktop
