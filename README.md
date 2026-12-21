@@ -128,8 +128,10 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 
 # Build, test, install, and clean up build artifacts
 BUILDDIR=/tmp/sightproc-build makepkg -sic
+```
 
 From a local repository clone (template — uses sha256sums=('SKIP')):
+```bash
 cd packaging
 makepkg -sic
 ```
