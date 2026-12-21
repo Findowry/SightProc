@@ -259,6 +259,11 @@ bool ProcessCollector::parseStatmLine(std::string_view statmContent,
 ProcessCollector::DrmFdinfoSample ProcessCollector::parseDrmFdinfo(std::string_view content) {
     DrmFdinfoSample sample;
     std::string fallbackDriver;
+    std::uint64_t residentVram = 0;
+    std::uint64_t legacyVram = 0;
+    std::uint64_t residentSys = 0;
+    std::uint64_t legacySys = 0;
+
     std::istringstream iss{std::string(content)};
     std::string fdLine;
     while (std::getline(iss, fdLine)) {
@@ -291,15 +296,22 @@ ProcessCollector::DrmFdinfoSample ProcessCollector::parseDrmFdinfo(std::string_v
             if (!eng.empty()) {
                 sample.engineTotalCycles[eng] = parseNanosecondsValue(v);
             }
-        } else if (k.starts_with("drm-resident-vram") || k.starts_with("drm-memory-vram") ||
-                   k.starts_with("drm-resident-local")) {
-            sample.vramBytes += parseMemValueWithUnit(v);
+        } else if (k.starts_with("drm-resident-vram") || k.starts_with("drm-resident-local")) {
+            residentVram += parseMemValueWithUnit(v);
             sample.hasMetrics = true;
-        } else if (k == "drm-resident-system" || k == "drm-memory-system") {
-            sample.sysMemBytes += parseMemValueWithUnit(v);
+        } else if (k.starts_with("drm-memory-vram") || k.starts_with("drm-memory-local")) {
+            legacyVram += parseMemValueWithUnit(v);
+            sample.hasMetrics = true;
+        } else if (k.starts_with("drm-resident-system") || k.starts_with("drm-resident-gtt")) {
+            residentSys += parseMemValueWithUnit(v);
+            sample.hasMetrics = true;
+        } else if (k.starts_with("drm-memory-system") || k.starts_with("drm-memory-gtt")) {
+            legacySys += parseMemValueWithUnit(v);
             sample.hasMetrics = true;
         }
     }
+    sample.vramBytes = (residentVram > 0) ? residentVram : legacyVram;
+    sample.sysMemBytes = (residentSys > 0) ? residentSys : legacySys;
     if (sample.pdev.empty()) {
         sample.pdev = std::move(fallbackDriver);
     }
@@ -371,7 +383,7 @@ ProcessCollector::DrmProcessEvalResult ProcessCollector::evaluateProcessDrmFdinf
     if (sawMetrics) {
         res.hasGpuMetrics = true;
         res.gpuPercent = std::clamp(totalGpuPct, 0.0, 100.0);
-        res.gpuMemBytes = (drmVramBytes > 0) ? drmVramBytes : drmSysMemBytes;
+        res.gpuMemBytes = drmVramBytes + drmSysMemBytes;
     }
     return res;
 }

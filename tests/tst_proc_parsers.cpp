@@ -290,6 +290,57 @@ private slots:
         QVERIFY(next.empty());
     }
 
+    void drmFdinfoNoDoubleCountResidentAndLegacyMemory() {
+        // Linux 6.4+ amdgpu emits both legacy drm-memory-* and drm-resident-* for the same pool
+        const std::string amdFdinfo =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t5\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-memory-vram:\t512 MiB\n"
+            "drm-resident-vram:\t512 MiB\n";
+
+        const auto sample = ProcessCollector::parseDrmFdinfo(amdFdinfo);
+        QVERIFY(sample.hasMetrics);
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> prev;
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next;
+        const auto res = ProcessCollector::evaluateProcessDrmFdinfos({sample}, 1.0, prev, next);
+        QVERIFY(res.hasGpuMetrics);
+        QCOMPARE(res.gpuMemBytes, 512ULL * 1024ULL * 1024ULL);
+    }
+
+    void drmFdinfoIntelI915System0AndHybridSum() {
+        // Intel i915 emits numbered region names like drm-resident-system0 / drm-memory-system0
+        const std::string i915Fdinfo =
+            "drm-driver:\ti915\n"
+            "drm-client-id:\t9\n"
+            "drm-pdev:\t0000:00:02.0\n"
+            "drm-memory-system0:\t128 MiB\n"
+            "drm-resident-system0:\t128 MiB\n";
+
+        const auto igpuSample = ProcessCollector::parseDrmFdinfo(i915Fdinfo);
+        QVERIFY(igpuSample.hasMetrics);
+
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> prev;
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next1;
+        const auto r1 = ProcessCollector::evaluateProcessDrmFdinfos({igpuSample}, 1.0, prev, next1);
+        QVERIFY(r1.hasGpuMetrics);
+        QCOMPARE(r1.gpuMemBytes, 128ULL * 1024ULL * 1024ULL);
+
+        // Hybrid process holding both dGPU VRAM (256 MiB) and iGPU system0 (128 MiB) -> 384 MiB
+        const std::string dgpuFdinfo =
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t3\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-resident-vram:\t256 MiB\n";
+        const auto dgpuSample = ProcessCollector::parseDrmFdinfo(dgpuFdinfo);
+        std::unordered_map<std::string, ProcessCollector::DrmClientState> next2;
+        const auto r2 = ProcessCollector::evaluateProcessDrmFdinfos(
+            {igpuSample, dgpuSample}, 1.0, prev, next2);
+        QVERIFY(r2.hasGpuMetrics);
+        QCOMPARE(r2.gpuMemBytes, (128ULL + 256ULL) * 1024ULL * 1024ULL);
+    }
+
     void procMapsDeduplicateAndFilterSharedObjects() {
         const std::string maps =
             "555555554000-555555556000 r-xp 00000000 08:02 100  /usr/bin/sightproc\n"
