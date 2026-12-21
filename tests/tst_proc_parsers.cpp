@@ -397,6 +397,80 @@ private slots:
         QVERIFY(foundBar);
         QVERIFY(foundOk);
     }
+
+    void procMapsExcludeMemfdAndPseudoDevInode() {
+        const std::string maps =
+            "7f2000000000-7f2000010000 r-xp 00000000 00:01 1234 /memfd:foo.so (deleted)\n"
+            "7f2000020000-7f2000030000 r-xp 00000000 00:00 5678 /usr/lib/libzero-dev.so.1\n"
+            "7f2000040000-7f2000050000 r-xp 00000000 08:02 0    /usr/lib/libzero-inode.so.1\n"
+            "7f2000060000-7f2000070000 r-xp 00000000 08:02 401  /usr/lib/libreal.so.1\n";
+
+        const auto libs = parseProcMapsLibraries(maps);
+        QCOMPARE(libs.size(), 1);
+        QCOMPARE(libs[0].name, QStringLiteral("libreal.so.1"));
+        QCOMPARE(libs[0].path, QStringLiteral("/usr/lib/libreal.so.1"));
+        QVERIFY(!libs[0].isDeleted);
+    }
+
+    void procMapsStrictSharedObjectFilter() {
+        const std::string maps =
+            "7f3000000000-7f3000010000 r--p 00000000 08:02 501 /var/cache/libx.so.cache\n"
+            "7f3000010000-7f3000020000 r--p 00000000 08:02 502 /usr/lib/libx.so.bak\n"
+            "7f3000020000-7f3000030000 r--p 00000000 08:02 503 /usr/lib/debug/libx.so.debug\n"
+            "7f3000030000-7f3000040000 r--p 00000000 08:02 504 /usr/lib/libx.so.1.bak\n"
+            "7f3000040000-7f3000050000 r-xp 00000000 08:02 505 /usr/lib/libfoo.so\n"
+            "7f3000050000-7f3000060000 r-xp 00000000 08:02 506 /usr/lib/libfoo.so.1.2.3\n";
+
+        const auto libs = parseProcMapsLibraries(maps);
+        QCOMPARE(libs.size(), 2);
+        QCOMPARE(libs[0].name, QStringLiteral("libfoo.so"));
+        QCOMPARE(libs[1].name, QStringLiteral("libfoo.so.1.2.3"));
+    }
+
+    void procMapsDeletedDeduplicateByInode() {
+        // Same path, two different inodes for deleted .so mappings must stay separate;
+        // multiple segments of the same deleted inode still merge.
+        const std::string maps =
+            "7f4000000000-7f4000010000 r-xp 00000000 08:02 601 /usr/lib/libdup.so.1 (deleted)\n"
+            "7f4000010000-7f4000014000 rw-p 00010000 08:02 601 /usr/lib/libdup.so.1 (deleted)\n"
+            "7f4000020000-7f4000028000 r-xp 00000000 08:02 602 /usr/lib/libdup.so.1 (deleted)\n";
+
+        const auto libs = parseProcMapsLibraries(maps);
+        QCOMPARE(libs.size(), 2);
+        QVERIFY(libs[0].isDeleted);
+        QVERIFY(libs[1].isDeleted);
+        QCOMPARE(libs[0].path, QStringLiteral("/usr/lib/libdup.so.1"));
+        QCOMPARE(libs[1].path, QStringLiteral("/usr/lib/libdup.so.1"));
+        const bool matchA = (libs[0].segmentCount == 2 && libs[0].mappedBytes == 0x14000ULL &&
+                             libs[1].segmentCount == 1 && libs[1].mappedBytes == 0x8000ULL);
+        const bool matchB = (libs[1].segmentCount == 2 && libs[1].mappedBytes == 0x14000ULL &&
+                             libs[0].segmentCount == 1 && libs[0].mappedBytes == 0x8000ULL);
+        QVERIFY(matchA || matchB);
+    }
+
+    void procMapsTruncatedDropsPartialLine() {
+        const std::string line1 =
+            "7f5000000000-7f5000010000 r-xp 00000000 08:02 701 /usr/lib/libgood.so.1\n";
+        // Second line will be cut right after "/usr/lib/libcut.so" — which would look
+        // like a valid non-deleted .so mapping if the incomplete tail weren't discarded!
+        const std::string line2 =
+            "7f5000020000-7f5000030000 r-xp 00000000 08:02 702 /usr/lib/libcut.so.1 (deleted)\n";
+        const std::string full = line1 + line2;
+
+        // Cut in the middle of line2 right after "libcut.so"
+        const std::size_t cutAt = full.find("libcut.so") + std::string("libcut.so").size();
+        const ProcMapsResult truncRes = parseProcMapsBuffer(full, cutAt);
+        QCOMPARE(truncRes.error, ProcMapsError::None);
+        QVERIFY(truncRes.truncated);
+        QCOMPARE(truncRes.libraries.size(), 1);
+        QCOMPARE(truncRes.libraries[0].name, QStringLiteral("libgood.so.1"));
+
+        // Full buffer within limit must NOT set truncated and must parse both libraries
+        const ProcMapsResult fullRes = parseProcMapsBuffer(full, full.size());
+        QCOMPARE(fullRes.error, ProcMapsError::None);
+        QVERIFY(!fullRes.truncated);
+        QCOMPARE(fullRes.libraries.size(), 2);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProcParsers)

@@ -23,8 +23,27 @@ bool isSharedObjectName(std::string_view fileName) noexcept {
     if (fileName.ends_with(".so")) {
         return true;
     }
-    const auto pos = fileName.find(".so.");
-    return pos != std::string_view::npos && pos > 0;
+    const auto pos = fileName.rfind(".so.");
+    if (pos == std::string_view::npos || pos == 0) {
+        return false;
+    }
+    const std::string_view version = fileName.substr(pos + 4);
+    if (version.empty() || version.front() == '.' || version.back() == '.') {
+        return false;
+    }
+    bool prevDot = false;
+    for (const char c : version) {
+        if (c >= '0' && c <= '9') {
+            prevDot = false;
+            continue;
+        }
+        if (c == '.' && !prevDot) {
+            prevDot = true;
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
 bool parseAddressRange(std::string_view token, std::uint64_t& outSize) noexcept {
@@ -86,6 +105,16 @@ QVector<MappedLibraryInfo> parseProcMapsLibraries(std::string_view mapsContent) 
             devTok.empty() || inodeTok.empty()) {
             continue;
         }
+        if (devTok == "00:00" || inodeTok == "0") {
+            continue;
+        }
+
+        std::uint64_t inodeVal = 0;
+        const auto [inPtr, inEc] =
+            std::from_chars(inodeTok.data(), inodeTok.data() + inodeTok.size(), inodeVal, 10);
+        if (inEc != std::errc{} || inPtr != inodeTok.data() + inodeTok.size() || inodeVal == 0ULL) {
+            continue;
+        }
 
         std::uint64_t segBytes = 0;
         if (!parseAddressRange(addrTok, segBytes)) {
@@ -98,6 +127,10 @@ QVector<MappedLibraryInfo> parseProcMapsLibraries(std::string_view mapsContent) 
         }
 
         std::string_view cleanPath(trimmedPath);
+        if (cleanPath.starts_with("/memfd:")) {
+            continue;
+        }
+
         bool isDeleted = false;
         constexpr std::string_view kDeletedSuffix = " (deleted)";
         if (cleanPath.ends_with(kDeletedSuffix)) {
@@ -113,9 +146,13 @@ QVector<MappedLibraryInfo> parseProcMapsLibraries(std::string_view mapsContent) 
         }
 
         std::string dedupKey;
-        dedupKey.reserve(cleanPath.size() + 2);
+        dedupKey.reserve(cleanPath.size() + (isDeleted ? inodeTok.size() + 3U : 2U));
         dedupKey.push_back(isDeleted ? '1' : '0');
         dedupKey.push_back('|');
+        if (isDeleted) {
+            dedupKey.append(inodeTok);
+            dedupKey.push_back('|');
+        }
         dedupKey.append(cleanPath);
 
         if (const auto it = keyToIdx.find(dedupKey); it != keyToIdx.end()) {
@@ -127,6 +164,7 @@ QVector<MappedLibraryInfo> parseProcMapsLibraries(std::string_view mapsContent) 
             info.name = QString::fromUtf8(fileName.data(), static_cast<qsizetype>(fileName.size()));
             info.path = QString::fromUtf8(cleanPath.data(), static_cast<qsizetype>(cleanPath.size()));
             info.mappedBytes = segBytes;
+            info.inode = inodeVal;
             info.segmentCount = 1;
             info.isDeleted = isDeleted;
             keyToIdx.emplace(std::move(dedupKey), static_cast<int>(result.size()));
@@ -142,10 +180,30 @@ QVector<MappedLibraryInfo> parseProcMapsLibraries(std::string_view mapsContent) 
         if (cmp != 0) {
             return cmp < 0;
         }
-        return a.path < b.path;
+        if (a.path != b.path) {
+            return a.path < b.path;
+        }
+        return a.inode < b.inode;
     });
 
     return result;
+}
+
+ProcMapsResult parseProcMapsBuffer(std::string_view mapsContent, std::size_t maxBytes) {
+    ProcMapsResult out;
+    std::string_view slice = mapsContent;
+    if (slice.size() > maxBytes) {
+        out.truncated = true;
+        slice = slice.substr(0, maxBytes);
+        const auto lastNl = slice.rfind('\n');
+        if (lastNl == std::string_view::npos) {
+            slice = {};
+        } else {
+            slice = slice.substr(0, lastNl + 1);
+        }
+    }
+    out.libraries = parseProcMapsLibraries(slice);
+    return out;
 }
 
 ProcMapsResult readProcMapsLibraries(int pid) {
@@ -176,12 +234,13 @@ ProcMapsResult readProcMapsLibraries(int pid) {
         return out;
     }
 
-    constexpr std::size_t kMaxMapsBytes = 16U * 1024U * 1024U;
     std::string content;
     content.reserve(65536);
     char buf[16384];
     for (;;) {
-        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        const std::size_t remaining = (kMaxProcMapsBytes + 1U) - content.size();
+        const std::size_t toRead = std::min(sizeof(buf), remaining);
+        const ssize_t n = ::read(fd, buf, toRead);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -199,14 +258,13 @@ ProcMapsResult readProcMapsLibraries(int pid) {
             break;
         }
         content.append(buf, static_cast<std::size_t>(n));
-        if (content.size() >= kMaxMapsBytes) {
+        if (content.size() > kMaxProcMapsBytes) {
             break;
         }
     }
     ::close(fd);
 
-    out.libraries = parseProcMapsLibraries(content);
-    return out;
+    return parseProcMapsBuffer(content, kMaxProcMapsBytes);
 }
 
 } // namespace sysmon
