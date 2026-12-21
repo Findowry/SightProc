@@ -195,6 +195,7 @@ private:
     FnGetRunningProcsV1 m_getGraphicsProcsV1{nullptr};
     FnGetProcessUtilization m_getProcessUtilization{nullptr};
     std::unordered_map<std::string, unsigned long long> m_lastUtilTsUs;
+    std::unordered_map<std::string, unsigned long long> m_lastConfirmedTsUs;
     std::unordered_map<std::string, unsigned int> m_consecutiveNotFound;
     std::unordered_map<std::string, std::unordered_map<std::uint32_t, CachedProcUtil>>
         m_recentProcUtil;

@@ -137,6 +137,114 @@ private slots:
             slotB, NvmlBridge::kNvmlErrorNotFound, nullptr, 0, activeMem, 3000ULL, out);
         QCOMPARE(bridge.lastUtilTimestampForSlot(slotB), 0ULL);
     }
+
+    void staleReplayAfterNotFoundRecoveryIgnored() {
+        NvmlBridge bridge;
+        const std::string slot = "0000:01:00.0";
+        const std::unordered_map<std::uint32_t, std::uint64_t> activeMem = {
+            {4242U, 512ULL * 1048576ULL},
+        };
+
+        // Poll 1 at t=1000 ms: valid 40% sample at T1=500000 us
+        NvmlBridge::NvmlProcessUtilizationSample staleSample{};
+        staleSample.pid = 4242U;
+        staleSample.timeStamp = 500000ULL;
+        staleSample.smUtil = 40U;
+
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> out1;
+        out1[4242U] = NvmlProcessMetrics{4242U, 0.0, 512ULL * 1048576ULL};
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlSuccess, &staleSample, 1, activeMem, 1000ULL, out1);
+        QCOMPARE(out1[4242U].smUtilPercent, 40.0);
+
+        // Polls 2 & 3: 2x NVML_ERROR_NOT_FOUND past the 2s TTL -> triggers lastTs=0 recovery
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> out2;
+        out2[4242U] = NvmlProcessMetrics{4242U, 0.0, 512ULL * 1048576ULL};
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlErrorNotFound, nullptr, 0, activeMem, 2000ULL, out2);
+
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> out3;
+        out3[4242U] = NvmlProcessMetrics{4242U, 0.0, 512ULL * 1048576ULL};
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlErrorNotFound, nullptr, 0, activeMem, 3500ULL, out3);
+        QCOMPARE(out3[4242U].smUtilPercent, 0.0);
+        QCOMPARE(bridge.lastUtilTimestampForSlot(slot), 0ULL);
+
+        // Poll 4 at t=4000 ms (recovery with lastTs=0): driver replays old T1 (40%) sample
+        // Must be ignored (0.0%) and must NOT renew slotCache TTL.
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> out4;
+        out4[4242U] = NvmlProcessMetrics{4242U, 0.0, 512ULL * 1048576ULL};
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlSuccess, &staleSample, 1, activeMem, 4000ULL, out4);
+        QCOMPARE(out4[4242U].smUtilPercent, 0.0);
+
+        // Poll 5 at t=4500 ms: NOT_FOUND must still see 0.0% (cache TTL was not renewed)
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> out5;
+        out5[4242U] = NvmlProcessMetrics{4242U, 0.0, 512ULL * 1048576ULL};
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlErrorNotFound, nullptr, 0, activeMem, 4500ULL, out5);
+        QCOMPARE(out5[4242U].smUtilPercent, 0.0);
+    }
+
+    void newestZeroSampleOverridesOlderNonZeroSample() {
+        NvmlBridge bridge;
+        const std::string slot = "0000:01:00.0";
+        const std::unordered_map<std::uint32_t, std::uint64_t> activeMem = {
+            {5151U, 256ULL * 1048576ULL},
+            {6262U, 256ULL * 1048576ULL},
+        };
+
+        // Initial T0=100000 us so recovery filter stays below T1 & T2
+        NvmlBridge::NvmlProcessUtilizationSample initSample{};
+        initSample.pid = 5151U;
+        initSample.timeStamp = 100000ULL;
+        initSample.smUtil = 40U;
+
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> outInit;
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlSuccess, &initSample, 1, activeMem, 1000ULL, outInit);
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlErrorNotFound, nullptr, 0, activeMem, 2000ULL, outInit);
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlErrorNotFound, nullptr, 0, activeMem, 3500ULL, outInit);
+        QCOMPARE(bridge.lastUtilTimestampForSlot(slot), 0ULL);
+
+        // Recovery returns both older T1 (40%) and newer T2 > T1 (0%) for same PID
+        // (tested in both chronological and reverse order)
+        NvmlBridge::NvmlProcessUtilizationSample olderA{};
+        olderA.pid = 5151U;
+        olderA.timeStamp = 500000ULL;
+        olderA.smUtil = 40U;
+
+        NvmlBridge::NvmlProcessUtilizationSample newerA{};
+        newerA.pid = 5151U;
+        newerA.timeStamp = 600000ULL;
+        newerA.smUtil = 0U;
+
+        NvmlBridge::NvmlProcessUtilizationSample newerB{};
+        newerB.pid = 6262U;
+        newerB.timeStamp = 600000ULL;
+        newerB.smUtil = 0U;
+
+        NvmlBridge::NvmlProcessUtilizationSample olderB{};
+        olderB.pid = 6262U;
+        olderB.timeStamp = 500000ULL;
+        olderB.smUtil = 40U;
+
+        const std::vector<NvmlBridge::NvmlProcessUtilizationSample> batch = {
+            olderA, newerA, newerB, olderB
+        };
+
+        std::unordered_map<std::uint32_t, NvmlProcessMetrics> outRec;
+        outRec[5151U] = NvmlProcessMetrics{5151U, 0.0, 256ULL * 1048576ULL};
+        outRec[6262U] = NvmlProcessMetrics{6262U, 0.0, 256ULL * 1048576ULL};
+        bridge.applyProcessUtilizationResult(
+            slot, NvmlBridge::kNvmlSuccess, batch.data(), batch.size(), activeMem, 4000ULL, outRec);
+
+        // Must report newest timestamp's value (0.0%), NOT std::max (40.0%)
+        QCOMPARE(outRec[5151U].smUtilPercent, 0.0);
+        QCOMPARE(outRec[6262U].smUtilPercent, 0.0);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestNvmlBridge)

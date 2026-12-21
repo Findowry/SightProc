@@ -404,27 +404,48 @@ void NvmlBridge::applyProcessUtilizationResultLocked(
         }
     }
 
-    auto applyCachedForActive = [&](const std::unordered_map<std::uint32_t, double>* freshPids) {
-        for (const auto& [pid, _] : activeProcMem) {
-            if (freshPids && freshPids->find(pid) != freshPids->end()) {
-                continue;
-            }
-            if (const auto cit = slotCache.find(pid); cit != slotCache.end()) {
-                auto& entry = out[pid];
-                entry.pid = pid;
-                entry.smUtilPercent = std::max(entry.smUtilPercent, cit->second.utilPercent);
-            }
-        }
+    struct LatestPidSample {
+        unsigned long long timeStamp{0};
+        double utilPercent{0.0};
     };
+
+    auto applyCachedForActive =
+        [&](const std::unordered_map<std::uint32_t, LatestPidSample>* freshPids) {
+            for (const auto& [pid, _] : activeProcMem) {
+                if (freshPids && freshPids->find(pid) != freshPids->end()) {
+                    continue;
+                }
+                if (const auto cit = slotCache.find(pid); cit != slotCache.end()) {
+                    auto& entry = out[pid];
+                    entry.pid = pid;
+                    entry.smUtilPercent = std::max(entry.smUtilPercent, cit->second.utilPercent);
+                }
+            }
+        };
 
     if (nvmlRet == kNvmlSuccess && samples) {
         m_consecutiveNotFound[slotKey] = 0U;
-        unsigned long long maxTs = m_lastUtilTsUs[slotKey];
-        std::unordered_map<std::uint32_t, double> freshByPid;
+        const unsigned long long queryLastTs = m_lastUtilTsUs[slotKey];
+        const unsigned long long prevConfirmedTs = m_lastConfirmedTsUs[slotKey];
+
+        unsigned long long maxSampleTs = 0ULL;
+        for (std::size_t i = 0; i < sampleCount; ++i) {
+            if (samples[i].timeStamp > maxSampleTs) {
+                maxSampleTs = samples[i].timeStamp;
+            }
+        }
+
+        const bool driverClockReset =
+            (queryLastTs == 0ULL && prevConfirmedTs > 0ULL &&
+             maxSampleTs > 0ULL && maxSampleTs < prevConfirmedTs);
+        const bool filterStale =
+            (queryLastTs == 0ULL && prevConfirmedTs > 0ULL && !driverClockReset);
+
+        std::unordered_map<std::uint32_t, LatestPidSample> freshByPid;
         for (std::size_t i = 0; i < sampleCount; ++i) {
             const auto& s = samples[i];
-            if (s.timeStamp > maxTs) {
-                maxTs = s.timeStamp;
+            if (filterStale && s.timeStamp <= prevConfirmedTs) {
+                continue;
             }
             if (s.pid == 0) {
                 continue;
@@ -434,16 +455,24 @@ void NvmlBridge::applyProcessUtilizationResultLocked(
                 continue;
             }
             const auto pid = static_cast<std::uint32_t>(s.pid);
-            auto& fresh = freshByPid[pid];
-            fresh = std::max(fresh, util);
+            const auto it = freshByPid.find(pid);
+            if (it == freshByPid.end() || s.timeStamp > it->second.timeStamp) {
+                freshByPid[pid] = LatestPidSample{s.timeStamp, util};
+            } else if (s.timeStamp == it->second.timeStamp) {
+                it->second.utilPercent = std::max(it->second.utilPercent, util);
+            }
         }
-        for (const auto& [pid, util] : freshByPid) {
+        for (const auto& [pid, latest] : freshByPid) {
             auto& entry = out[pid];
             entry.pid = pid;
-            entry.smUtilPercent = std::max(entry.smUtilPercent, util);
-            slotCache[pid] = CachedProcUtil{util, nowMs};
+            entry.smUtilPercent = std::max(entry.smUtilPercent, latest.utilPercent);
+            slotCache[pid] = CachedProcUtil{latest.utilPercent, nowMs};
         }
-        m_lastUtilTsUs[slotKey] = maxTs;
+        const unsigned long long nextTs = driverClockReset
+            ? maxSampleTs
+            : std::max({queryLastTs, prevConfirmedTs, maxSampleTs});
+        m_lastConfirmedTsUs[slotKey] = nextTs;
+        m_lastUtilTsUs[slotKey] = nextTs;
         applyCachedForActive(&freshByPid);
         return;
     }
@@ -469,25 +498,30 @@ void NvmlBridge::notifyAwakeSlots(const std::vector<std::string>& awakeSlots) {
 void NvmlBridge::notifyAwakeSlotsLocked(const std::vector<std::string>& awakeSlots) {
     if (awakeSlots.empty()) {
         m_lastUtilTsUs.clear();
+        m_lastConfirmedTsUs.clear();
         m_consecutiveNotFound.clear();
         m_recentProcUtil.clear();
         return;
     }
-    for (auto it = m_lastUtilTsUs.begin(); it != m_lastUtilTsUs.end();) {
-        if (it->first.starts_with("idx:")) {
-            ++it;
-            continue;
+    auto pruneSleeping = [&](std::unordered_map<std::string, unsigned long long>& tsMap) {
+        for (auto it = tsMap.begin(); it != tsMap.end();) {
+            if (it->first.starts_with("idx:")) {
+                ++it;
+                continue;
+            }
+            const bool isAwake =
+                std::find(awakeSlots.begin(), awakeSlots.end(), it->first) != awakeSlots.end();
+            if (!isAwake) {
+                m_consecutiveNotFound.erase(it->first);
+                m_recentProcUtil.erase(it->first);
+                it = tsMap.erase(it);
+            } else {
+                ++it;
+            }
         }
-        const bool isAwake =
-            std::find(awakeSlots.begin(), awakeSlots.end(), it->first) != awakeSlots.end();
-        if (!isAwake) {
-            m_consecutiveNotFound.erase(it->first);
-            m_recentProcUtil.erase(it->first);
-            it = m_lastUtilTsUs.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    };
+    pruneSleeping(m_lastUtilTsUs);
+    pruneSleeping(m_lastConfirmedTsUs);
 }
 
 unsigned long long NvmlBridge::lastUtilTimestampForSlot(const std::string& slotKey) const {
@@ -613,6 +647,7 @@ void NvmlBridge::shutdownLocked() {
     m_getGraphicsProcsV1 = nullptr;
     m_getProcessUtilization = nullptr;
     m_lastUtilTsUs.clear();
+    m_lastConfirmedTsUs.clear();
     m_consecutiveNotFound.clear();
     m_recentProcUtil.clear();
     if (m_handle) {
