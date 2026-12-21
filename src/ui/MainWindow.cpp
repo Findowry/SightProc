@@ -459,17 +459,19 @@ void MainWindow::showShortcutsHelp() {
 }
 
 void MainWindow::showAboutDialog() {
-    QMessageBox box(this);
-    box.setWindowTitle(trText("About SightProc", "SightProc Hakkında"));
-    box.setTextFormat(Qt::RichText);
-    box.setTextInteractionFlags(Qt::TextBrowserInteraction);
-    box.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
+    auto* box = new QMessageBox(this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowTitle(trText("About SightProc", "SightProc Hakkında"));
+    box->setStandardButtons(QMessageBox::Ok);
+    box->setTextFormat(Qt::RichText);
+    box->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    box->setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
     const QString desc = trText("Qt6 Widgets C++20 based GNU/Linux system monitor",
                                 "Qt6 Widgets C++20 tabanlı GNU/Linux sistem monitörü");
     const QString licenseLine = trText("License: GNU GPL v3.0 or later (GPL-3.0-or-later)",
                                        "Lisans: GNU GPL v3.0 veya üzeri (GPL-3.0-or-later)");
 #ifdef SIGHTPROC_LEGACY_BUILD
-    box.setText(
+    box->setText(
         QStringLiteral("<h3>SightProc " SIGHTPROC_VERSION " (Legacy)</h3>"
                        "<p>You are using a legacy version of SightProc that doesn't offer "
                        "proper customization. This version is built for Qt 6.9 and glibc "
@@ -481,7 +483,7 @@ void MainWindow::showAboutDialog() {
                        "https://github.com/Findowry/SightProc</a></p>")
             .arg(desc, licenseLine));
 #else
-    box.setText(
+    box->setText(
         QStringLiteral("<h3>SightProc " SIGHTPROC_VERSION "</h3>"
                        "<p>Your sight into /proc.</p>"
                        "<p>%1</p>"
@@ -490,7 +492,7 @@ void MainWindow::showAboutDialog() {
                        "https://github.com/Findowry/SightProc</a></p>")
             .arg(desc, licenseLine));
 #endif
-    box.exec();
+    box->open();
 }
 
 void MainWindow::applyAllAppearances() {

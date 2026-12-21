@@ -24,6 +24,7 @@
 #include <QListView>
 #include <QMenu>
 #include <QPalette>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -536,22 +537,30 @@ void PerformanceTab::openThermalSensorMenu() {
     }
 
     QStringList selected = AppSettings::instance().selectedThermalSensors();
-    QMenu menu(this);
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QPointer<PerformanceTab> self(this);
 
-    QAction* clearAct = menu.addAction(trText("Show Default Overview (CPU + Peak)",
-                                              "Varsayılan Özeti Göster (CPU + Tepe)"));
-    connect(clearAct, &QAction::triggered, this, []() {
+    QAction* clearAct = menu->addAction(trText("Show Default Overview (CPU + Peak)",
+                                               "Varsayılan Özeti Göster (CPU + Tepe)"));
+    connect(clearAct, &QAction::triggered, this, [self]() {
+        if (!self) {
+            return;
+        }
         AppSettings::instance().setSelectedThermalSensors({});
     });
-    menu.addSeparator();
+    menu->addSeparator();
 
     for (const ThermalSensor& t : m_snapshot.thermals) {
         const QString title = QStringLiteral("%1 — %2 (%3)")
                                   .arg(t.hwmonName, t.label, fmt::formatTemp(t.tempC));
-        QAction* act = menu.addAction(title);
+        QAction* act = menu->addAction(title);
         act->setCheckable(true);
         act->setChecked(isThermalSelected(selected, t));
-        connect(act, &QAction::toggled, this, [id = t.id, legacyId = t.legacyId](bool checked) {
+        connect(act, &QAction::toggled, this, [self, id = t.id, legacyId = t.legacyId](bool checked) {
+            if (!self) {
+                return;
+            }
             QStringList list = AppSettings::instance().selectedThermalSensors();
             if (!legacyId.isEmpty()) {
                 list.removeAll(legacyId);
@@ -565,7 +574,7 @@ void PerformanceTab::openThermalSensorMenu() {
         });
     }
 
-    menu.exec(m_addIndicatorBtn->mapToGlobal(QPoint(0, m_addIndicatorBtn->height())));
+    menu->popup(m_addIndicatorBtn->mapToGlobal(QPoint(0, m_addIndicatorBtn->height())));
 }
 
 void PerformanceTab::onAddIndicatorClicked() {
@@ -585,12 +594,17 @@ void PerformanceTab::onAddIndicatorClicked() {
     }
 
     QStringList enabled = AppSettings::instance().enabledIndicators(entry->category);
-    QMenu menu(this);
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QPointer<PerformanceTab> self(this);
     for (const auto& def : defs) {
-        QAction* act = menu.addAction(def.label);
+        QAction* act = menu->addAction(def.label);
         act->setCheckable(true);
         act->setChecked(enabled.contains(def.id));
-        connect(act, &QAction::toggled, this, [cat = entry->category, id = def.id](bool checked) {
+        connect(act, &QAction::toggled, this, [self, cat = entry->category, id = def.id](bool checked) {
+            if (!self) {
+                return;
+            }
             QStringList list = AppSettings::instance().enabledIndicators(cat);
             if (checked && !list.contains(id)) {
                 list.push_back(id);
@@ -600,7 +614,7 @@ void PerformanceTab::onAddIndicatorClicked() {
             AppSettings::instance().setEnabledIndicators(cat, list);
         });
     }
-    menu.exec(m_addIndicatorBtn->mapToGlobal(QPoint(0, m_addIndicatorBtn->height())));
+    menu->popup(m_addIndicatorBtn->mapToGlobal(QPoint(0, m_addIndicatorBtn->height())));
 }
 
 void PerformanceTab::onCustomizeSpecsClicked() {
@@ -615,12 +629,17 @@ void PerformanceTab::onCustomizeSpecsClicked() {
     }
 
     QStringList enabled = AppSettings::instance().enabledExtraSpecs(entry->category);
-    QMenu menu(this);
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QPointer<PerformanceTab> self(this);
     for (const auto& def : defs) {
-        QAction* act = menu.addAction(def.label);
+        QAction* act = menu->addAction(def.label);
         act->setCheckable(true);
         act->setChecked(enabled.contains(def.id));
-        connect(act, &QAction::toggled, this, [cat = entry->category, id = def.id](bool checked) {
+        connect(act, &QAction::toggled, this, [self, cat = entry->category, id = def.id](bool checked) {
+            if (!self) {
+                return;
+            }
             QStringList list = AppSettings::instance().enabledExtraSpecs(cat);
             if (checked && !list.contains(id)) {
                 list.push_back(id);
@@ -630,7 +649,7 @@ void PerformanceTab::onCustomizeSpecsClicked() {
             AppSettings::instance().setEnabledExtraSpecs(cat, list);
         });
     }
-    menu.exec(m_customizeSpecsBtn->mapToGlobal(QPoint(0, m_customizeSpecsBtn->height())));
+    menu->popup(m_customizeSpecsBtn->mapToGlobal(QPoint(0, m_customizeSpecsBtn->height())));
 }
 
 void PerformanceTab::onThermalItemChanged(QTableWidgetItem* item) {
