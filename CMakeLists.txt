@@ -9,6 +9,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
 option(SIGHTPROC_LEGACY_BUILD "Enable legacy AppImage notice in About dialog" OFF)
+set(SIGHTPROC_VERSION_STRING "" CACHE STRING "Override displayed version string (defaults to PROJECT_VERSION)")
+if(SIGHTPROC_VERSION_STRING STREQUAL "")
+    set(_sightproc_version "${PROJECT_VERSION}")
+else()
+    set(_sightproc_version "${SIGHTPROC_VERSION_STRING}")
+endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg)
 include(GNUInstallDirs)
@@ -118,7 +124,7 @@ add_executable(sightproc
 )
 
 target_compile_definitions(sightproc PRIVATE
-    SIGHTPROC_VERSION="${PROJECT_VERSION}"
+    SIGHTPROC_VERSION="${_sightproc_version}"
 )
 
 if(SIGHTPROC_LEGACY_BUILD)

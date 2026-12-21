@@ -42,16 +42,22 @@ jobs:
             desktop-file-utils
 
       - name: Configure, build, test, and install SightProc
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
+          TAG_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          VERSION_STRING="${TAG_NAME#v}"
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DCMAKE_SKIP_INSTALL_RPATH=ON \
-            -DBUILD_TESTING=ON
+            -DBUILD_TESTING=ON \
+            -DSIGHTPROC_VERSION_STRING="${VERSION_STRING}"
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
+          ./build/sightproc --version
           DESTDIR="$PWD/AppDir" cmake --install build
           desktop-file-validate AppDir/usr/share/applications/sightproc.desktop
 
@@ -89,6 +95,20 @@ jobs:
           echo "  Highest GLIBC   : ${MAX_GLIBC:-none}"
           echo "  Highest GLIBCXX : ${MAX_GLIBCXX:-none}"
           echo "  Highest Qt6     : ${MAX_QT6:-none}"
+
+          version_gt() {
+            [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+          }
+
+          if [ -n "$MAX_GLIBC" ] && version_gt "${MAX_GLIBC#GLIBC_}" "2.36"; then
+            echo "ERROR: ${MAX_GLIBC} exceeds allowed maximum GLIBC_2.36!" >&2
+            exit 1
+          fi
+
+          if [ -n "$MAX_GLIBCXX" ] && version_gt "${MAX_GLIBCXX#GLIBCXX_}" "3.4.30"; then
+            echo "ERROR: ${MAX_GLIBCXX} exceeds allowed maximum GLIBCXX_3.4.30!" >&2
+            exit 1
+          fi
 
       - name: Package portable tar.xz archive
         shell: bash
@@ -220,31 +240,75 @@ jobs:
           name: sightproc-release-assets
           path: dist
 
-      - name: Verify artifacts and generate SHA256SUMS.txt
+      - name: Verify artifacts, prepare PKGBUILD (stable only), and generate SHA256SUMS.txt
+        id: prepare
         shell: bash
         env:
           TAG_OR_VERSION: ${{ github.ref_name }}
+          IS_PRERELEASE: ${{ contains(github.ref_name, '-') }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APPIMAGE="SightProc-${TAG_OR_VERSION}-x86_64.AppImage"
           TARBALL="SightProc-${TAG_OR_VERSION}-linux-x86_64.tar.xz"
           test -f "dist/${APPIMAGE}"
           test -f "dist/${TARBALL}"
-          test -f "packaging/PKGBUILD"
-          (
-            cd dist
-            sha256sum "$APPIMAGE" "$TARBALL" > SHA256SUMS.txt
-          )
+
+          if [ "$IS_PRERELEASE" != "true" ]; then
+            test -f "packaging/PKGBUILD"
+            bash -n packaging/PKGBUILD
+            EXPECTED_VER="${TAG_OR_VERSION#v}"
+            PKGVER="$(grep -E '^pkgver=' packaging/PKGBUILD | head -n 1 | cut -d= -f2)"
+            if [ "$PKGVER" != "$EXPECTED_VER" ]; then
+              echo "ERROR: packaging/PKGBUILD pkgver (${PKGVER}) does not match tag version (${EXPECTED_VER})!" >&2
+              exit 1
+            fi
+
+            SRC_URL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v${PKGVER}.tar.gz"
+            curl --fail --silent --show-error --location --retry 3 \
+              -o source.tar.gz "$SRC_URL"
+            test -s source.tar.gz
+            TAR_SHA256="$(sha256sum source.tar.gz | awk '{print $1}')"
+            rm -f source.tar.gz
+            if ! [[ "$TAR_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Invalid SHA-256 computed for ${SRC_URL}: ${TAR_SHA256}" >&2
+              exit 1
+            fi
+
+            cp packaging/PKGBUILD dist/PKGBUILD
+            sed -i "s/^sha256sums=('SKIP')$/sha256sums=('${TAR_SHA256}')/" dist/PKGBUILD
+            grep -q "^sha256sums=('${TAR_SHA256}')$" dist/PKGBUILD
+            bash -n dist/PKGBUILD
+
+            (
+              cd dist
+              sha256sum "$APPIMAGE" "$TARBALL" PKGBUILD > SHA256SUMS.txt
+            )
+          else
+            (
+              cd dist
+              sha256sum "$APPIMAGE" "$TARBALL" > SHA256SUMS.txt
+            )
+          fi
+
+          {
+            echo "files<<EOF"
+            echo "dist/${APPIMAGE}"
+            echo "dist/${TARBALL}"
+            echo "dist/SHA256SUMS.txt"
+            if [ "$IS_PRERELEASE" != "true" ]; then
+              echo "dist/PKGBUILD"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
           cat dist/SHA256SUMS.txt
-          ls -lh dist/ packaging/PKGBUILD
+          ls -lh dist/
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: |
-            dist/SightProc-${{ github.ref_name }}-x86_64.AppImage
-            dist/SightProc-${{ github.ref_name }}-linux-x86_64.tar.xz
-            dist/SHA256SUMS.txt
-            packaging/PKGBUILD
+          files: ${{ steps.prepare.outputs.files }}

@@ -15,6 +15,8 @@
 #include "ui/MainWindow.h"
 
 #include <QApplication>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
 #include <QFile>
 #include <QGuiApplication>
 #include <QIcon>
@@ -236,17 +238,22 @@ int runDumpServices() {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    if (argc > 1) {
-        const std::string_view arg(argv[1]);
-        if (arg == "--dump-telemetry") {
-            return runDumpTelemetry();
+    bool hasExplicitPlatform = false;
+    bool hasCliOnlyFlag = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "-platform" || arg.starts_with("-platform=")) {
+            hasExplicitPlatform = true;
+        } else if (arg == "-h" || arg == "--help" || arg == "--help-all" ||
+                   arg == "-v" || arg == "--version" ||
+                   arg == "--dump-telemetry" || arg == "--dump-processes" ||
+                   arg == "--dump-services") {
+            hasCliOnlyFlag = true;
         }
-        if (arg == "--dump-processes") {
-            return runDumpProcesses();
-        }
-        if (arg == "--dump-services") {
-            return runDumpServices();
-        }
+    }
+    if (hasCliOnlyFlag && !hasExplicitPlatform &&
+        qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
     }
 
     qRegisterMetaType<sysmon::SystemTelemetrySnapshot>("sysmon::SystemTelemetrySnapshot");
@@ -261,6 +268,48 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationDisplayName(QStringLiteral("SightProc"));
     QApplication::setApplicationVersion(QStringLiteral(SIGHTPROC_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("sightproc"));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QStringLiteral("SightProc — Qt6 Widgets C++20 based GNU/Linux system monitor."));
+    const QCommandLineOption helpOpt = parser.addHelpOption();
+    const QCommandLineOption versionOpt = parser.addVersionOption();
+    const QCommandLineOption dumpTelemetryOpt(
+        QStringLiteral("dump-telemetry"),
+        QStringLiteral("Collect a system telemetry snapshot to stdout and exit."));
+    const QCommandLineOption dumpProcessesOpt(
+        QStringLiteral("dump-processes"),
+        QStringLiteral("Collect a process and desktop application snapshot to stdout and exit."));
+    const QCommandLineOption dumpServicesOpt(
+        QStringLiteral("dump-services"),
+        QStringLiteral("List systemd service unit files to stdout and exit."));
+    parser.addOption(dumpTelemetryOpt);
+    parser.addOption(dumpProcessesOpt);
+    parser.addOption(dumpServicesOpt);
+
+    const bool parsedOk = parser.parse(QCoreApplication::arguments());
+    if (parser.isSet(versionOpt)) {
+        std::cout << QCoreApplication::applicationName().toStdString() << ' '
+                  << QCoreApplication::applicationVersion().toStdString() << '\n';
+        return 0;
+    }
+    if (parser.isSet(helpOpt) || parser.optionNames().contains(QStringLiteral("help-all"))) {
+        std::cout << parser.helpText().toStdString();
+        return 0;
+    }
+    if (!parsedOk) {
+        std::cerr << parser.errorText().toStdString() << '\n';
+        return 1;
+    }
+    if (parser.isSet(dumpTelemetryOpt)) {
+        return runDumpTelemetry();
+    }
+    if (parser.isSet(dumpProcessesOpt)) {
+        return runDumpProcesses();
+    }
+    if (parser.isSet(dumpServicesOpt)) {
+        return runDumpServices();
+    }
 
     // Başlangıçta kayıtlı tercihleri (dil, ikon, yenileme aralığı ve ölçekler dahil) yükle
     (void)sysmon::AppSettings::instance();

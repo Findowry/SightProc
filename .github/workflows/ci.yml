@@ -85,12 +85,22 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          ./build-release/sightproc --dump-telemetry
+          ./build-release/sightproc --version
+          ./build-release/sightproc --help
+          ./build-release/sightproc -platform offscreen --dump-telemetry
           ./build-release/sightproc --dump-processes
           ./build-release/sightproc --dump-services
 
-      - name: Validate desktop entry
-        run: desktop-file-validate sightproc.desktop
+      - name: Verify staged install, desktop entry, and PKGBUILD syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf stage-install
+          DESTDIR="$PWD/stage-install" cmake --install build-release --prefix /usr
+          test -x stage-install/usr/bin/sightproc
+          test -f stage-install/usr/share/icons/hicolor/scalable/apps/sightproc.svg
+          desktop-file-validate stage-install/usr/share/applications/sightproc.desktop
+          bash -n packaging/PKGBUILD
 
   fedora:
     name: Fedora (latest — Release + CTest)
@@ -125,8 +135,19 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: ctest --test-dir build --output-on-failure
 
-      - name: Validate desktop entry
-        run: desktop-file-validate sightproc.desktop
+      - name: Verify CLI version/help, staged install, desktop entry, and PKGBUILD
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          ./build/sightproc --version
+          ./build/sightproc --help
+          rm -rf stage-install
+          DESTDIR="$PWD/stage-install" cmake --install build --prefix /usr
+          test -x stage-install/usr/bin/sightproc
+          desktop-file-validate stage-install/usr/share/applications/sightproc.desktop
+          bash -n packaging/PKGBUILD
 
   archlinux:
     name: Arch Linux (base-devel — Release + CTest)
@@ -159,5 +180,16 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: ctest --test-dir build --output-on-failure
 
-      - name: Validate desktop entry
-        run: desktop-file-validate sightproc.desktop
+      - name: Verify CLI version/help, staged install, desktop entry, and PKGBUILD
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          ./build/sightproc --version
+          ./build/sightproc --help
+          rm -rf stage-install
+          DESTDIR="$PWD/stage-install" cmake --install build --prefix /usr
+          test -x stage-install/usr/bin/sightproc
+          desktop-file-validate stage-install/usr/share/applications/sightproc.desktop
+          bash -n packaging/PKGBUILD
