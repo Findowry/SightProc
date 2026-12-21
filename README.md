@@ -116,16 +116,24 @@ tar -xJf SightProc-v1.3.0-linux-x86_64.tar.xz
 
 ### Arch Linux (`PKGBUILD`)
 
-An AUR-ready `PKGBUILD` is provided at [`packaging/PKGBUILD`](packaging/PKGBUILD) and attached to each GitHub Release. To build, test, and install locally:
+An Arch Linux `PKGBUILD` template is available at [`packaging/PKGBUILD`](packaging/PKGBUILD), and a verified `PKGBUILD` with real SHA-256 checksums is attached to each [GitHub Release](https://github.com/Findowry/SightProc/releases).
+
+**Recommended (from GitHub Releases — verified checksums):**
+
+Download `PKGBUILD` (and optionally `SHA256SUMS.txt`) from the latest release **into an empty directory**, then run:
 
 ```bash
+# Optional: verify the downloaded PKGBUILD against SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
+# Build, test, install, and clean up build artifacts
+BUILDDIR=/tmp/sightproc-build makepkg -sic
+
+From a local repository clone (template — uses sha256sums=('SKIP')):
 cd packaging
-makepkg -si
+makepkg -sic
 ```
-If this doesn't work, try this after entering the packaging directory:
-```bash
-BUILDDIR=/tmp/sightproc-build makepkg -si
-```
+
 This app is currently not on AUR because I don't have an AUR account, and since they temporarily stopped account creation since June-July 2026, and still didn't open it due to attacks, I can't upload it to AUR. Yes, 2026 is nearly ending yet we are still waiting.
 ### Build from Source (CMake + Ninja)
 
