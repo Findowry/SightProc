@@ -92,7 +92,7 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
 All prebuilt binaries are compiled on **Debian 12 Bookworm (`glibc 2.36+` / Qt 6.4.2 ABI)** using **System-Qt** (no bundled Qt libraries), so SightProc uses your system's native Qt 6.4+ libraries and active desktop theme (`Breeze`, `Oxygen`, `Kvantum`, `qt6ct`, etc.). This is intentional because the other way, SightProc doesn't respect your system theme. 
 
 > [!NOTE]
-> If you still want a SightProc AppImage build with Qt libraries bundled in it, you can look at v1.2.0 and older versions. These builds won't be created anymore, **and since these are older versions don't have latest fixes, patches and features it's definitely not recommended to use these versions.**
+> If you still want a SightProc AppImage build with Qt libraries bundled in it, you can look at v1.2.0 and older versions. These builds won't be created anymore, **and since these are older versions they don't have latest fixes, patches and features it's definitely not recommended to use these versions.**
 
 **Runtime requirement:** `glibc >= 2.36`, `libstdc++`, and system **Qt 6.4+** (`qt6-base` and `qt6-svg` — on Debian/Ubuntu: `libqt6widgets6` + `libqt6svg6`, on Fedora: `qt6-qtbase-gui` + `qt6-qtsvg`, on Arch: `qt6-base` + `qt6-svg`).
 
