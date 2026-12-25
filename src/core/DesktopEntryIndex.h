@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -16,6 +17,7 @@ struct DesktopAppMeta {
     QString startupWmClass;
     QString flatpakId;
     bool noDisplay{false};
+    bool terminal{false};
 
     [[nodiscard]] QString localizedName() const;
 };
@@ -27,6 +29,8 @@ struct DesktopAppMeta {
 class DesktopEntryIndex {
 public:
     DesktopEntryIndex() = default;
+
+    [[nodiscard]] static QStringList resolveApplicationDirectories();
 
     void reload();
     void loadFromDirectories(const QStringList& dirs);
@@ -41,7 +45,15 @@ public:
                                                 const QString& exeBasename) const;
 
 private:
-    void scanDirectory(const QString& rootDir);
+    void scanDirectory(const QString& canonicalRoot,
+                       QSet<QString>& seenDesktopIds,
+                       const QSet<QString>& currentDesktops);
+    void scanDirectoryRecursive(const QString& currentDir,
+                                const QString& idPrefix,
+                                int depth,
+                                QSet<QString>& visitedDirs,
+                                QSet<QString>& seenDesktopIds,
+                                const QSet<QString>& currentDesktops);
 
     bool m_loaded{false};
     QVector<DesktopAppMeta> m_entries;
