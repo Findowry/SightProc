@@ -43,7 +43,8 @@ A native GNU/Linux system monitor and process manager built with C++20 and Qt6 W
 
 ## Design Philosophy 
 
-**SightProc gives you full control over your theming.** No QSS, no QML, no restrictive theming and just pure QStyle. You should decide how apps should look on your device, not the developer. (also low ram usage thanks to that)
+### Please theme this app!
+It seems weird, right? Especially in this time when every app forces you to use its own style. Not here. **SightProc gives you full control over your theming.** No QSS, no QML, no restrictive theming and just pure QStyle. You should decide how apps should look on your device, not the developer. (also low ram usage thanks to that)
 - **Native `QStyle` & `QPalette`:** All controls follow the desktop's active style engine (such as **Kvantum**, **Breeze**, or **Oxygen**) and system color palette without overrides.
 - **Custom `QPainter` Charts:** Live performance charts are implemented directly as `QWidget` subclasses without external charting dependencies. Series colors, tooltips, and translucent table palettes.
 - **Translucent Surfaces and Blur Support:** List and table views expose an adjustable opacity setting (`0%–100%`) so background blur effects can pass through cleanly when supported by the active theme and compositor.
