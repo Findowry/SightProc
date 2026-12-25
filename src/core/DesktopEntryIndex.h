@@ -47,13 +47,15 @@ public:
 private:
     void scanDirectory(const QString& canonicalRoot,
                        QSet<QString>& seenDesktopIds,
-                       const QSet<QString>& currentDesktops);
+                       const QSet<QString>& currentDesktops,
+                       QHash<QString, int>& bestExecScore);
     void scanDirectoryRecursive(const QString& currentDir,
                                 const QString& idPrefix,
                                 int depth,
                                 QSet<QString>& visitedDirs,
                                 QSet<QString>& seenDesktopIds,
-                                const QSet<QString>& currentDesktops);
+                                const QSet<QString>& currentDesktops,
+                                QHash<QString, int>& bestExecScore);
 
     bool m_loaded{false};
     QVector<DesktopAppMeta> m_entries;

@@ -704,6 +704,113 @@ private slots:
             QVERIFY(!app.pids.contains(107));
         }
     }
+
+    void autostartServiceSuppressesScopeFallbackButAllowsValidMatches() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        auto writeDesktop = [&](const QString& fileName, const QByteArray& content) {
+            QFile f(tempDir.path() + QLatin1Char('/') + fileName);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(content), content.size());
+            f.close();
+        };
+
+        writeDesktop(QStringLiteral("steam.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Steam\n"
+                     "Icon=steam\n"
+                     "Exec=/usr/bin/steam %U\n");
+
+        writeDesktop(QStringLiteral("easyeffects.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Easy Effects\n"
+                     "Icon=com.github.wwmm.easyeffects\n"
+                     "Exec=/usr/bin/easyeffects\n");
+
+        DesktopEntryIndex index;
+        index.loadFromDirectories({tempDir.path()});
+
+        constexpr std::uint32_t kUid = 1000;
+        auto makeProc = [&](int pid,
+                            int ppid,
+                            const QString& name,
+                            const QString& exePath,
+                            const QString& cgroupPath) {
+            ProcessInfo p;
+            p.pid = pid;
+            p.ppid = ppid;
+            p.uid = kUid;
+            p.name = name;
+            p.exePath = exePath;
+            p.cgroupPath = cgroupPath;
+            p.startTimeTicks = static_cast<std::uint64_t>(pid) * 100ULL;
+            return p;
+        };
+
+        QVector<ProcessInfo> procs;
+
+        // 1. Autostart service with NO matching .desktop or Exec= -> NO scope:* fallback row
+        procs.push_back(makeProc(
+            200, 1, QStringLiteral("orphan-applet"), QStringLiteral("/usr/bin/orphan-applet"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-orphan\\x2dapplet@autostart.service")));
+
+        // 2. Autostart wrapper with unmatched desktopId, whose shell wrapper has no desktop match,
+        //    but launches real /usr/bin/steam -> Steam matches via Stage 2; wrapper must NOT create scope:steam-silent
+        procs.push_back(makeProc(
+            201, 1, QStringLiteral("sh"), QStringLiteral("/usr/bin/sh"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-steam\\x2dsilent@autostart.service")));
+        procs.push_back(makeProc(
+            202, 201, QStringLiteral("steam"), QStringLiteral("/usr/bin/steam"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-steam\\x2dsilent@autostart.service")));
+
+        // 3. Autostart service with valid .desktop match -> Stage 1 Matched (Easy Effects)
+        procs.push_back(makeProc(
+            203, 1, QStringLiteral("easyeffects"), QStringLiteral("/usr/bin/easyeffects"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-easyeffects@autostart.service")));
+
+        // 4. Regular non-autostart app- scope without .desktop -> still keeps scope: fallback
+        procs.push_back(makeProc(
+            204, 1, QStringLiteral("custombin"), QStringLiteral("/opt/custombin"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-standalone\\x2dtool-12345.scope")));
+
+        const QVector<ApplicationInfo> apps =
+            ProcessCollector::buildApplicationsWithIndex(procs, index, kUid);
+
+        QCOMPARE(apps.size(), 3);
+
+        bool foundSteam = false;
+        bool foundEasyEffects = false;
+        bool foundStandaloneScope = false;
+        for (const ApplicationInfo& app : apps) {
+            QVERIFY(!app.pids.contains(200));
+            QVERIFY(!app.pids.contains(201));
+            QVERIFY(!app.id.contains(QStringLiteral("orphan-applet")));
+            QVERIFY(!app.id.contains(QStringLiteral("steam-silent")));
+
+            if (app.desktopId == QStringLiteral("steam")) {
+                foundSteam = true;
+                QCOMPARE(app.pids, QVector<int>({202}));
+            } else if (app.desktopId == QStringLiteral("easyeffects")) {
+                foundEasyEffects = true;
+                QCOMPARE(app.pids, QVector<int>({203}));
+            } else if (app.id == QStringLiteral("scope:standalone-tool")) {
+                foundStandaloneScope = true;
+                QCOMPARE(app.pids, QVector<int>({204}));
+            }
+        }
+
+        QVERIFY(foundSteam);
+        QVERIFY(foundEasyEffects);
+        QVERIFY(foundStandaloneScope);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProcParsers)

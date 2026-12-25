@@ -534,6 +534,168 @@ private slots:
                      QStringLiteral("nested-app-bin"), QStringLiteral("nested-app-bin"), {}),
                  nested);
     }
+
+    void execXdgEscapesUnescapedBeforeTokenize() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto writeDesktop = [&](const QString& fileName, const QByteArray& content) {
+            QFile f(dir.filePath(fileName));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(content), content.size());
+            f.close();
+        };
+
+        writeDesktop(QStringLiteral("steam.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Steam\n"
+                     "Exec=\\ssteam %U\n");
+
+        writeDesktop(QStringLiteral("escaped-ws.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Escaped WS\n"
+                     "Exec=\\t\\n\\r/usr/bin/escaped-bin %f\n");
+
+        writeDesktop(QStringLiteral("trailing-backslash.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Trailing Backslash\n"
+                     "Exec=/usr/bin/trail\\\n");
+
+        DesktopEntryIndex index;
+        index.loadFromDirectories({dir.path()});
+
+        const auto* steam = index.findByDesktopId(QStringLiteral("steam"));
+        QVERIFY(steam != nullptr);
+        QCOMPARE(steam->execBinary, QStringLiteral("steam"));
+        QCOMPARE(index.findByProcess(QStringLiteral("steam"), QStringLiteral("steam"), {}), steam);
+
+        const auto* escWs = index.findByDesktopId(QStringLiteral("escaped-ws"));
+        QVERIFY(escWs != nullptr);
+        QCOMPARE(escWs->execBinary, QStringLiteral("escaped-bin"));
+
+        const auto* trail = index.findByDesktopId(QStringLiteral("trailing-backslash"));
+        QVERIFY(trail != nullptr);
+        QVERIFY(!trail->execBinary.isEmpty());
+    }
+
+    void launcherUriShortcutsAndExecBinaryPriority() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+
+        const QString userApps = root.filePath(QStringLiteral("user_apps"));
+        const QString sysApps = root.filePath(QStringLiteral("sys_apps"));
+        QVERIFY(QDir().mkpath(userApps));
+        QVERIFY(QDir().mkpath(sysApps));
+
+        auto writeFile = [](const QString& path, const QByteArray& content) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(content), content.size());
+            f.close();
+        };
+
+        // User dir (scanned FIRST): game URI shortcuts, extra-arg wrapper, and Hidden=true override
+        writeFile(userApps + QStringLiteral("/game-steam-same-wm.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Game 391540\n"
+                  "Icon=steam_icon_391540\n"
+                  "Exec=steam steam://rungameid/391540\n"
+                  "StartupWMClass=steam\n");
+
+        writeFile(userApps + QStringLiteral("/game-steam-app-wm.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Game 590830\n"
+                  "Icon=steam_icon_590830\n"
+                  "Exec=steam steam://rungameid/590830\n"
+                  "StartupWMClass=steam_app_590830\n");
+
+        writeFile(userApps + QStringLiteral("/game-lutris.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Lutris Game 3\n"
+                  "Icon=lutris_game_3\n"
+                  "Exec=env LUTRIS_SKIP_INIT=1 lutris lutris:rungameid/3\n");
+
+        writeFile(userApps + QStringLiteral("/steam-custom-variant.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Steam Variant\n"
+                  "Exec=/usr/bin/steam -silent\n");
+
+        writeFile(userApps + QStringLiteral("/foo-extra-args.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Foo Extra Args\n"
+                  "Exec=/usr/bin/foo-app --profile work\n");
+
+        writeFile(userApps + QStringLiteral("/masked-main.desktop"),
+                  "[Desktop Entry]\n"
+                  "Hidden=true\n");
+
+        // System dir (scanned SECOND): main desktop entries
+        writeFile(sysApps + QStringLiteral("/steam.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Steam\n"
+                  "Icon=steam\n"
+                  "Exec=/usr/bin/steam %U\n");
+
+        writeFile(sysApps + QStringLiteral("/lutris.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Lutris\n"
+                  "Icon=lutris\n"
+                  "Exec=/usr/bin/lutris %U\n");
+
+        writeFile(sysApps + QStringLiteral("/foo-clean.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Foo Clean\n"
+                  "Exec=/usr/bin/foo-app %U\n");
+
+        writeFile(sysApps + QStringLiteral("/masked-main.desktop"),
+                  "[Desktop Entry]\n"
+                  "Type=Application\n"
+                  "Name=Masked Main\n"
+                  "Exec=/usr/bin/masked-main-bin\n");
+
+        DesktopEntryIndex index;
+        index.loadFromDirectories({userApps, sysApps});
+
+        const auto* steamMain = index.findByDesktopId(QStringLiteral("steam"));
+        const auto* lutrisMain = index.findByDesktopId(QStringLiteral("lutris"));
+        const auto* steamGameWm = index.findByDesktopId(QStringLiteral("game-steam-app-wm"));
+        const auto* fooClean = index.findByDesktopId(QStringLiteral("foo-clean"));
+        QVERIFY(steamMain != nullptr);
+        QVERIFY(lutrisMain != nullptr);
+        QVERIFY(steamGameWm != nullptr);
+        QVERIFY(fooClean != nullptr);
+
+        // System steam.desktop wins over game shortcuts & extra-arg variant
+        QCOMPARE(index.findByProcess(QStringLiteral("steam"), QStringLiteral("steam"), {}),
+                 steamMain);
+        // System lutris.desktop wins over lutris:rungameid/3 shortcut
+        QCOMPARE(index.findByProcess(QStringLiteral("lutris"), QStringLiteral("lutris"), {}),
+                 lutrisMain);
+        // Game-specific StartupWMClass=steam_app_590830 is still preserved!
+        QCOMPARE(index.findByProcess(QStringLiteral("steam_app_590830"),
+                                     QStringLiteral("game.exe"),
+                                     {}),
+                 steamGameWm);
+        // Tie-breaker (2): entry without extra real args wins over --profile work
+        QCOMPARE(index.findByProcess(QStringLiteral("foo-app"), QStringLiteral("foo-app"), {}),
+                 fooClean);
+        // User Hidden=true masking for same desktopId remains intact
+        QVERIFY(index.findByDesktopId(QStringLiteral("masked-main")) == nullptr);
+        QVERIFY(index.findByProcess(
+                    QStringLiteral("masked-main-bin"), QStringLiteral("masked-main-bin"), {}) ==
+                nullptr);
+    }
 };
 
 QTEST_MAIN(TestSystemdDesktop)

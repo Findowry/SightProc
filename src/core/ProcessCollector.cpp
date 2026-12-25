@@ -1048,10 +1048,13 @@ QVector<ApplicationInfo> ProcessCollector::buildApplicationsWithIndex(
         }
 
         // .desktop eşleşmediyse NotMatched dön (Aşama 2 ve 3 çalışsın);
-        // gerçek app-/flatpak- kapsamları için son çare scope yedeğini taşı.
+        // gerçek app-/flatpak- kapsamları için son çare scope yedeğini taşı,
+        // ancak @autostart.service birimleri için sahte scope:* satırı üretme.
         ScopeResolveResult notMatched;
         notMatched.status = ScopeResolveStatus::NotMatched;
-        if (parsed.hadAppPrefix || parsed.hadFlatpakPrefix) {
+        const bool isAutostartService =
+            unitName.trimmed().endsWith(QStringLiteral("@autostart.service"));
+        if ((parsed.hadAppPrefix || parsed.hadFlatpakPrefix) && !isAutostartService) {
             notMatched.scopeFallback = ResolvedApp{
                 QStringLiteral("scope:%1").arg(appLower),
                 parsed.appId,

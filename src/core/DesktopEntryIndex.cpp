@@ -15,6 +15,52 @@ namespace {
 
 constexpr int kMaxScanDepth = 8;
 
+QString unescapeXdgDesktopString(const QString& raw) {
+    QString out;
+    out.reserve(raw.size());
+    const qsizetype len = raw.size();
+    for (qsizetype i = 0; i < len; ++i) {
+        const QChar ch = raw.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < len) {
+            const QChar next = raw.at(i + 1);
+            if (next == QLatin1Char('s') || next == QLatin1Char('n') || next == QLatin1Char('r')) {
+                out.append(QLatin1Char(' '));
+                ++i;
+                continue;
+            }
+            if (next == QLatin1Char('t')) {
+                out.append(QLatin1Char('\t'));
+                ++i;
+                continue;
+            }
+            if (next == QLatin1Char('\\')) {
+                out.append(QLatin1Char('\\'));
+                ++i;
+                continue;
+            }
+        }
+        out.append(ch);
+    }
+    return out;
+}
+
+bool isDesktopFieldCode(const QString& arg) {
+    return arg == QStringLiteral("%u") ||
+           arg == QStringLiteral("%U") ||
+           arg == QStringLiteral("%f") ||
+           arg == QStringLiteral("%F") ||
+           arg == QStringLiteral("%i") ||
+           arg == QStringLiteral("%c") ||
+           arg == QStringLiteral("%k");
+}
+
+bool isLauncherUriArgument(const QString& arg) {
+    return arg.contains(QStringLiteral("steam://"), Qt::CaseInsensitive) ||
+           arg.contains(QStringLiteral("lutris:"), Qt::CaseInsensitive) ||
+           arg.contains(QStringLiteral("heroic://"), Qt::CaseInsensitive) ||
+           arg.contains(QStringLiteral("rungameid/"), Qt::CaseInsensitive);
+}
+
 QStringList splitExecTokens(const QString& execLine) {
     QStringList tokens;
     QString current;
@@ -223,8 +269,17 @@ bool isGenericBinary(const QString& binLower) {
     return kGeneric.contains(binLower);
 }
 
-void parseExecLine(const QString& execLine, QString& outExecBin, QString& outFlatpakId) {
-    const QStringList tokens = splitExecTokens(execLine);
+struct ParsedExecInfo {
+    QString execBinary;
+    QString flatpakId;
+    bool isLauncherUriShortcut{false};
+    bool hasExtraRealArgs{false};
+};
+
+ParsedExecInfo parseExecLine(const QString& execLine) {
+    ParsedExecInfo out;
+    const QString unescaped = unescapeXdgDesktopString(execLine);
+    const QStringList tokens = splitExecTokens(unescaped);
     int idx = 0;
     while (idx < tokens.size()) {
         const QString& tok = tokens[idx];
@@ -238,17 +293,32 @@ void parseExecLine(const QString& execLine, QString& outExecBin, QString& outFla
             skipWrapperArgs(base, tokens, idx);
             continue;
         }
+
+        for (int j = idx + 1; j < tokens.size(); ++j) {
+            const QString& arg = tokens[j];
+            if (arg.isEmpty()) {
+                continue;
+            }
+            if (isLauncherUriArgument(arg)) {
+                out.isLauncherUriShortcut = true;
+            }
+            if (!isDesktopFieldCode(arg)) {
+                out.hasExtraRealArgs = true;
+            }
+        }
+
         if (base == QStringLiteral("flatpak")) {
             const QString fpId = extractFlatpakRunAppId(tokens, idx);
             if (!fpId.isEmpty()) {
-                outFlatpakId = fpId;
-                outExecBin = base;
-                return;
+                out.flatpakId = fpId;
+                out.execBinary = base;
+                return out;
             }
         }
-        outExecBin = QFileInfo(tok).fileName();
-        return;
+        out.execBinary = QFileInfo(tok).fileName();
+        return out;
     }
+    return out;
 }
 
 QSet<QString> parseCurrentDesktops() {
@@ -369,6 +439,7 @@ void DesktopEntryIndex::loadFromDirectories(const QStringList& dirs) {
 
     QSet<QString> seenRootDirs;
     QSet<QString> seenDesktopIds;
+    QHash<QString, int> bestExecScore;
     const QSet<QString> currentDesktops = parseCurrentDesktops();
 
     for (const QString& dir : dirs) {
@@ -381,17 +452,24 @@ void DesktopEntryIndex::loadFromDirectories(const QStringList& dirs) {
             continue;
         }
         seenRootDirs.insert(canonicalRoot);
-        scanDirectory(canonicalRoot, seenDesktopIds, currentDesktops);
+        scanDirectory(canonicalRoot, seenDesktopIds, currentDesktops, bestExecScore);
     }
     m_loaded = true;
 }
 
 void DesktopEntryIndex::scanDirectory(const QString& canonicalRoot,
                                       QSet<QString>& seenDesktopIds,
-                                      const QSet<QString>& currentDesktops) {
+                                      const QSet<QString>& currentDesktops,
+                                      QHash<QString, int>& bestExecScore) {
     QSet<QString> visitedDirs;
     visitedDirs.insert(canonicalRoot);
-    scanDirectoryRecursive(canonicalRoot, QString(), 0, visitedDirs, seenDesktopIds, currentDesktops);
+    scanDirectoryRecursive(canonicalRoot,
+                           QString(),
+                           0,
+                           visitedDirs,
+                           seenDesktopIds,
+                           currentDesktops,
+                           bestExecScore);
 }
 
 void DesktopEntryIndex::scanDirectoryRecursive(const QString& currentDir,
@@ -399,7 +477,8 @@ void DesktopEntryIndex::scanDirectoryRecursive(const QString& currentDir,
                                                int depth,
                                                QSet<QString>& visitedDirs,
                                                QSet<QString>& seenDesktopIds,
-                                               const QSet<QString>& currentDesktops) {
+                                               const QSet<QString>& currentDesktops,
+                                               QHash<QString, int>& bestExecScore) {
     const QDir dir(currentDir);
     const QFileInfoList entries = dir.entryInfoList(
         QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
@@ -420,7 +499,8 @@ void DesktopEntryIndex::scanDirectoryRecursive(const QString& currentDir,
                                    depth + 1,
                                    visitedDirs,
                                    seenDesktopIds,
-                                   currentDesktops);
+                                   currentDesktops,
+                                   bestExecScore);
             continue;
         }
 
@@ -526,6 +606,8 @@ void DesktopEntryIndex::scanDirectoryRecursive(const QString& currentDir,
         const bool excludedByDesktop = isExcludedByDesktopEnv(onlyShowIn, notShowIn, currentDesktops);
         const bool effectiveNoDisplay = noDisplay || terminal || excludedByDesktop;
 
+        const ParsedExecInfo execInfo = parseExecLine(execLine);
+
         DesktopAppMeta meta;
         meta.desktopId = desktopId;
         meta.nameDefault = !nameDefault.isEmpty() ? nameDefault : desktopId;
@@ -534,7 +616,8 @@ void DesktopEntryIndex::scanDirectoryRecursive(const QString& currentDir,
         meta.startupWmClass = wmClass;
         meta.noDisplay = effectiveNoDisplay;
         meta.terminal = terminal;
-        parseExecLine(execLine, meta.execBinary, meta.flatpakId);
+        meta.execBinary = execInfo.execBinary;
+        meta.flatpakId = execInfo.flatpakId;
 
         const int idx = static_cast<int>(m_entries.size());
         m_entries.push_back(meta);
@@ -547,20 +630,33 @@ void DesktopEntryIndex::scanDirectoryRecursive(const QString& currentDir,
         }
         const QString execLower = meta.execBinary.toLower();
         const QString wmLower = meta.startupWmClass.toLower();
+        const int execScore =
+            (desktopIdLower == execLower ? 2 : 0) + (execInfo.hasExtraRealArgs ? 0 : 1);
         if (!meta.iconName.isEmpty()) {
-            if (!execLower.isEmpty() && !isGenericBinary(execLower)) {
-                m_anyIconByBinLower.insert(execLower, meta.iconName);
+            if (!execInfo.isLauncherUriShortcut && !execLower.isEmpty() && !isGenericBinary(execLower)) {
+                const auto prevScoreIt = bestExecScore.constFind(execLower);
+                if (!m_anyIconByBinLower.contains(execLower) ||
+                    prevScoreIt == bestExecScore.cend() ||
+                    execScore > *prevScoreIt) {
+                    m_anyIconByBinLower.insert(execLower, meta.iconName);
+                }
             }
-            if (!wmLower.isEmpty() && !isGenericBinary(wmLower)) {
+            if (!wmLower.isEmpty() && !isGenericBinary(wmLower) &&
+                !(execInfo.isLauncherUriShortcut && wmLower == execLower)) {
                 m_anyIconByBinLower.insert(wmLower, meta.iconName);
             }
             m_anyIconByBinLower.insert(desktopIdLower, meta.iconName);
         }
         if (!effectiveNoDisplay) {
-            if (!execLower.isEmpty() && !isGenericBinary(execLower)) {
-                m_byExecLower.insert(execLower, idx);
+            if (!execInfo.isLauncherUriShortcut && !execLower.isEmpty() && !isGenericBinary(execLower)) {
+                const auto prevScoreIt = bestExecScore.constFind(execLower);
+                if (prevScoreIt == bestExecScore.cend() || execScore > *prevScoreIt) {
+                    m_byExecLower.insert(execLower, idx);
+                    bestExecScore.insert(execLower, execScore);
+                }
             }
-            if (!wmLower.isEmpty() && !isGenericBinary(wmLower)) {
+            if (!wmLower.isEmpty() && !isGenericBinary(wmLower) &&
+                !(execInfo.isLauncherUriShortcut && wmLower == execLower)) {
                 m_byWmClassLower.insert(wmLower, idx);
             }
         }
