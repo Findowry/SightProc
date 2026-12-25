@@ -2,6 +2,7 @@
 
 #include "core/FormatUtils.h"
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QHash>
@@ -98,42 +99,49 @@ bool parseSocketInode(std::string_view target, std::uint64_t& outInode) {
     return ec == std::errc{} && ptr == num.data() + num.size();
 }
 
-QString unescapeSystemdUnit(const QString& input) {
-    QString out;
-    out.reserve(input.size());
-    for (int i = 0; i < input.size(); ++i) {
-        if (input[i] == QLatin1Char('\\') && i + 3 < input.size() && input[i + 1] == QLatin1Char('x')) {
-            bool ok = false;
-            const int byteVal = input.mid(i + 2, 2).toInt(&ok, 16);
-            if (ok) {
-                out.append(QLatin1Char(static_cast<char>(byteVal)));
-                i += 3;
-                continue;
-            }
-        }
-        out.append(input[i]);
+int hexNibble(unsigned char c) noexcept {
+    if (c >= '0' && c <= '9') {
+        return static_cast<int>(c - '0');
     }
-    return out;
+    if (c >= 'a' && c <= 'f') {
+        return 10 + static_cast<int>(c - 'a');
+    }
+    if (c >= 'A' && c <= 'F') {
+        return 10 + static_cast<int>(c - 'A');
+    }
+    return -1;
 }
 
-QString cleanScopeAppName(const QString& rawUnit) {
-    QString s = unescapeSystemdUnit(rawUnit);
-    if (s.endsWith(QStringLiteral(".scope"))) {
-        s.chop(6);
-    } else if (s.endsWith(QStringLiteral(".service"))) {
-        s.chop(8);
-    }
-    if (s.startsWith(QStringLiteral("app-"))) {
-        s = s.mid(4);
-    }
-    if (s.startsWith(QStringLiteral("flatpak-"))) {
-        s = s.mid(8);
-    }
-    const int atPos = s.indexOf(QLatin1Char('@'));
-    if (atPos > 0) {
-        s = s.left(atPos);
-    }
-    return s;
+bool isDigitAscii(QChar qc) noexcept {
+    const ushort u = qc.unicode();
+    return u <= 0x7Fu && std::isdigit(static_cast<unsigned char>(u)) != 0;
+}
+
+bool isHexAscii(QChar qc) noexcept {
+    const ushort u = qc.unicode();
+    return u <= 0x7Fu && std::isxdigit(static_cast<unsigned char>(u)) != 0;
+}
+
+bool isAlnumAscii(QChar qc) noexcept {
+    const ushort u = qc.unicode();
+    return u <= 0x7Fu && std::isalnum(static_cast<unsigned char>(u)) != 0;
+}
+
+bool isKnownDesktopLauncher(const QString& tokenLower) {
+    return tokenLower == QStringLiteral("gnome") ||
+           tokenLower == QStringLiteral("kde") ||
+           tokenLower == QStringLiteral("glib") ||
+           tokenLower == QStringLiteral("gtk") ||
+           tokenLower == QStringLiteral("xfce") ||
+           tokenLower == QStringLiteral("cinnamon") ||
+           tokenLower == QStringLiteral("mate") ||
+           tokenLower == QStringLiteral("lxqt") ||
+           tokenLower == QStringLiteral("lxde") ||
+           tokenLower == QStringLiteral("cosmic") ||
+           tokenLower == QStringLiteral("sway") ||
+           tokenLower == QStringLiteral("hyprland") ||
+           tokenLower == QStringLiteral("uwsm") ||
+           tokenLower == QStringLiteral("snap");
 }
 
 bool isSessionHelperUnit(const QString& unitLower) {
@@ -143,6 +151,142 @@ bool isSessionHelperUnit(const QString& unitLower) {
            unitLower.startsWith(QStringLiteral("at-spi")) ||
            unitLower.startsWith(QStringLiteral("kwin")) ||
            unitLower.startsWith(QStringLiteral("gnome-keyring"));
+}
+
+bool isExcludedSlicePath(const QString& cgroupPath) {
+    return cgroupPath.contains(QStringLiteral("/background.slice/")) ||
+           cgroupPath.contains(QStringLiteral("/session.slice/")) ||
+           cgroupPath.endsWith(QStringLiteral("/background.slice")) ||
+           cgroupPath.endsWith(QStringLiteral("/session.slice"));
+}
+
+QString cleanExeBasename(const QString& exePath) {
+    QString clean = exePath;
+    if (clean.endsWith(QStringLiteral(" (deleted)"))) {
+        clean.chop(10);
+    }
+    return QFileInfo(clean).fileName();
+}
+
+struct ParsedScopeUnit {
+    QString rawBeforeLauncher;
+    QString rawAppId;
+    QString appId;
+    bool hadAppPrefix{false};
+    bool hadFlatpakPrefix{false};
+};
+
+ParsedScopeUnit parseScopeUnit(const QString& rawUnit) {
+    ParsedScopeUnit out;
+    QString s = rawUnit.trimmed();
+    if (s.isEmpty()) {
+        return out;
+    }
+
+    // 1. Ham kaçışlı metin üzerinden birim sonekini (.scope / @<rand>.service / .slice) ayır
+    bool isScope = false;
+    if (s.endsWith(QStringLiteral(".scope"))) {
+        isScope = true;
+        s.chop(6);
+    } else if (s.endsWith(QStringLiteral(".service"))) {
+        s.chop(8);
+        const qsizetype atPos = s.indexOf(QLatin1Char('@'));
+        if (atPos > 0) {
+            s = s.left(atPos);
+        }
+    } else if (s.endsWith(QStringLiteral(".slice"))) {
+        s.chop(6);
+    }
+
+    // 2. Ham kaçışlı metin üzerinden app- ve/veya flatpak- öneklerini ayır
+    if (s.startsWith(QStringLiteral("app-"))) {
+        out.hadAppPrefix = true;
+        s = s.mid(4);
+    }
+    if (s.startsWith(QStringLiteral("flatpak-"))) {
+        out.hadFlatpakPrefix = true;
+        s = s.mid(8);
+    }
+
+    // 3. .scope için sondaki -<random> (tireli UUID veya tek parçalı PID/hex/random) parçasını ayır
+    if (isScope) {
+        if (s.size() > 37 && s.at(s.size() - 37) == QLatin1Char('-')) {
+            const QString tail36 = s.right(36);
+            bool isHyphenUuid = true;
+            for (qsizetype i = 0; i < 36; ++i) {
+                if (i == 8 || i == 13 || i == 18 || i == 23) {
+                    if (tail36.at(i) != QLatin1Char('-')) {
+                        isHyphenUuid = false;
+                        break;
+                    }
+                } else if (!isHexAscii(tail36.at(i))) {
+                    isHyphenUuid = false;
+                    break;
+                }
+            }
+            if (isHyphenUuid) {
+                s.chop(37);
+            }
+        }
+
+        const qsizetype lastDash = s.lastIndexOf(QLatin1Char('-'));
+        if (lastDash > 0 && lastDash + 1 < s.size()) {
+            const QString left = s.left(lastDash);
+            const QString tail = s.mid(lastDash + 1);
+            bool allDigits = true;
+            bool allHex = true;
+            bool allAlnum = true;
+            bool hasDigit = false;
+            for (const QChar qc : tail) {
+                if (!isDigitAscii(qc)) {
+                    allDigits = false;
+                } else {
+                    hasDigit = true;
+                }
+                if (!isHexAscii(qc)) {
+                    allHex = false;
+                }
+                if (!isAlnumAscii(qc)) {
+                    allAlnum = false;
+                }
+            }
+            const bool looksRandom =
+                allDigits ||
+                (allHex && tail.size() >= 6) ||
+                (allAlnum && hasDigit && tail.size() >= 4) ||
+                (allAlnum &&
+                 (left.contains(QStringLiteral("\\x")) || left.contains(QLatin1Char('.'))));
+            if (looksRandom) {
+                s = left;
+            }
+        }
+    }
+
+    out.rawBeforeLauncher = s;
+
+    // 4. Opsiyonel <launcher>- önekini yalnızca gerçekten launcher olduğunda kırp;
+    //    kaçışsız tireli AppID'lerin (ör. firefox-esr) ilk parçasını yutma.
+    QString rawApp = s;
+    if (out.hadAppPrefix && !out.hadFlatpakPrefix) {
+        const QString preLower = ProcessCollector::unescapeSystemdAppId(s).toLower();
+        if (!isSessionHelperUnit(preLower)) {
+            const qsizetype firstDash = s.indexOf(QLatin1Char('-'));
+            if (firstDash > 0 && firstDash + 1 < s.size()) {
+                const QString prefix = s.left(firstDash);
+                const QString rest = s.mid(firstDash + 1);
+                const bool restHasEscapes = rest.contains(QStringLiteral("\\x"));
+                const bool restLooksRdns =
+                    !prefix.contains(QLatin1Char('.')) && rest.contains(QLatin1Char('.'));
+                if (isKnownDesktopLauncher(prefix.toLower()) || restHasEscapes || restLooksRdns) {
+                    rawApp = rest;
+                }
+            }
+        }
+    }
+
+    out.rawAppId = rawApp;
+    out.appId = ProcessCollector::unescapeSystemdAppId(rawApp);
+    return out;
 }
 
 } // namespace
@@ -767,7 +911,7 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
             proc.iconName = QStringLiteral("applications-system");
             continue;
         }
-        const QString exeBase = QFileInfo(proc.exePath).fileName();
+        const QString exeBase = cleanExeBasename(proc.exePath);
         QString resolved = m_desktopIndex.findIconByProcessName(proc.name, exeBase);
         if (!resolved.isEmpty()) {
             proc.iconName = resolved;
@@ -789,8 +933,47 @@ ProcessSnapshot ProcessCollector::collect(double elapsedSec, bool probeSleepingG
     return snapshot;
 }
 
+QString ProcessCollector::unescapeSystemdAppId(const QString& input) {
+    const QByteArray utf8 = input.toUtf8();
+    QByteArray out;
+    out.reserve(utf8.size());
+
+    const qsizetype len = utf8.size();
+    for (qsizetype i = 0; i < len; ++i) {
+        const char ch = utf8.at(i);
+        if (ch == '\0') {
+            continue;
+        }
+        if (ch == '\\' && i + 3 < len && utf8.at(i + 1) == 'x') {
+            const int hi = hexNibble(static_cast<unsigned char>(utf8.at(i + 2)));
+            const int lo = hexNibble(static_cast<unsigned char>(utf8.at(i + 3)));
+            if (hi >= 0 && lo >= 0) {
+                const unsigned int byteVal = static_cast<unsigned int>((hi << 4) | lo);
+                if (byteVal != 0U) {
+                    out.append(static_cast<char>(byteVal));
+                }
+                i += 3;
+                continue;
+            }
+        }
+        out.append(ch);
+    }
+    return QString::fromUtf8(out);
+}
+
+QString ProcessCollector::extractScopeAppId(const QString& rawUnit) {
+    return parseScopeUnit(rawUnit).appId;
+}
+
 QVector<ApplicationInfo> ProcessCollector::buildApplications(
     const QVector<ProcessInfo>& processes) const {
+    return buildApplicationsWithIndex(processes, m_desktopIndex, m_currentUid);
+}
+
+QVector<ApplicationInfo> ProcessCollector::buildApplicationsWithIndex(
+    const QVector<ProcessInfo>& processes,
+    const DesktopEntryIndex& desktopIndex,
+    std::uint32_t currentUid) {
 
     QHash<int, int> pidToIndex;
     pidToIndex.reserve(processes.size());
@@ -805,76 +988,114 @@ QVector<ApplicationInfo> ProcessCollector::buildApplications(
         QString desktopId;
     };
 
-    QHash<int, ResolvedApp> pidAppMap;
+    enum class ScopeResolveStatus {
+        Matched,
+        Rejected,
+        NotMatched
+    };
 
-    auto resolveFromScope = [&](const QString& unitName) -> std::optional<ResolvedApp> {
-        const QString cleaned = cleanScopeAppName(unitName);
-        if (cleaned.isEmpty() || isSessionHelperUnit(cleaned.toLower())) {
-            return std::nullopt;
+    struct ScopeResolveResult {
+        ScopeResolveStatus status{ScopeResolveStatus::NotMatched};
+        ResolvedApp app;
+        std::optional<ResolvedApp> scopeFallback;
+    };
+
+    QHash<int, ResolvedApp> pidAppMap;
+    QHash<int, ResolvedApp> scopeFallbackMap;
+    QSet<int> rejectedPids;
+
+    auto resolveFromScope = [&](const QString& unitName) -> ScopeResolveResult {
+        const ParsedScopeUnit parsed = parseScopeUnit(unitName);
+        if (parsed.appId.isEmpty()) {
+            return {};
         }
 
-        // Önce tam temizlenmiş ad ile dene, ardından sondaki -<pid>/<uuid> parçalarını kırparak ara
-        QString probe = cleaned;
-        while (!probe.isEmpty()) {
-            if (const DesktopAppMeta* meta = m_desktopIndex.findByDesktopId(probe)) {
+        const QString preLower = unescapeSystemdAppId(parsed.rawBeforeLauncher).toLower();
+        const QString appLower = parsed.appId.toLower();
+        if (isSessionHelperUnit(preLower) || isSessionHelperUnit(appLower)) {
+            return ScopeResolveResult{ScopeResolveStatus::Rejected, {}, std::nullopt};
+        }
+
+        auto lookupDesktopId = [&](const QString& candidate) -> std::optional<ScopeResolveResult> {
+            if (candidate.isEmpty()) {
+                return std::nullopt;
+            }
+            if (const DesktopAppMeta* meta = desktopIndex.findByDesktopId(candidate)) {
                 if (meta->noDisplay) {
-                    return std::nullopt;
+                    return ScopeResolveResult{ScopeResolveStatus::Rejected, {}, std::nullopt};
                 }
-                return ResolvedApp{
-                    QStringLiteral("desktop:%1").arg(meta->desktopId.toLower()),
-                    meta->localizedName(),
-                    meta->iconName,
-                    meta->desktopId,
+                return ScopeResolveResult{
+                    ScopeResolveStatus::Matched,
+                    ResolvedApp{
+                        QStringLiteral("desktop:%1").arg(meta->desktopId.toLower()),
+                        meta->localizedName(),
+                        meta->iconName,
+                        meta->desktopId,
+                    },
+                    std::nullopt,
                 };
             }
-            const int dashPos = probe.lastIndexOf(QLatin1Char('-'));
-            if (dashPos <= 0) {
-                break;
+            return std::nullopt;
+        };
+
+        if (auto res = lookupDesktopId(parsed.appId)) {
+            return *res;
+        }
+        if (parsed.rawBeforeLauncher != parsed.rawAppId) {
+            if (auto res = lookupDesktopId(unescapeSystemdAppId(parsed.rawBeforeLauncher))) {
+                return *res;
             }
-            probe = probe.left(dashPos);
         }
 
-        // .desktop dosyasını eşleyemezse yalnızca gerçek app- scope'uysa temizlenmiş adla koru
-        if (unitName.startsWith(QStringLiteral("app-"))) {
-            const int lastDash = cleaned.lastIndexOf(QLatin1Char('-'));
-            QString displayName = (lastDash > 0) ? cleaned.left(lastDash) : cleaned;
-            return ResolvedApp{
-                QStringLiteral("scope:%1").arg(displayName.toLower()),
-                displayName,
+        // .desktop eşleşmediyse NotMatched dön (Aşama 2 ve 3 çalışsın);
+        // gerçek app-/flatpak- kapsamları için son çare scope yedeğini taşı.
+        ScopeResolveResult notMatched;
+        notMatched.status = ScopeResolveStatus::NotMatched;
+        if (parsed.hadAppPrefix || parsed.hadFlatpakPrefix) {
+            notMatched.scopeFallback = ResolvedApp{
+                QStringLiteral("scope:%1").arg(appLower),
+                parsed.appId,
                 QStringLiteral("application-x-executable"),
                 {},
             };
         }
-        return std::nullopt;
+        return notMatched;
     };
 
     // Aşama 1: systemd kullanıcı app.slice kapsamları
     // Aşama 2: .desktop Exec / StartupWMClass eşleşmesi
     for (const ProcessInfo& p : processes) {
-        if (p.uid != m_currentUid || p.isKernelThread) {
+        if (p.uid != currentUid || p.isKernelThread) {
             continue;
         }
 
-        const int appSliceIdx = p.cgroupPath.indexOf(QStringLiteral("/app.slice/"));
+        const qsizetype appSliceIdx = p.cgroupPath.indexOf(QStringLiteral("/app.slice/"));
         if (appSliceIdx >= 0) {
             QString unitPart = p.cgroupPath.mid(appSliceIdx + 11);
-            const int slashPos = unitPart.indexOf(QLatin1Char('/'));
+            const qsizetype slashPos = unitPart.indexOf(QLatin1Char('/'));
             if (slashPos > 0) {
                 unitPart = unitPart.left(slashPos);
             }
-            if (const auto resolved = resolveFromScope(unitPart)) {
-                pidAppMap.insert(p.pid, *resolved);
+            const ScopeResolveResult scopeRes = resolveFromScope(unitPart);
+            if (scopeRes.status == ScopeResolveStatus::Matched) {
+                pidAppMap.insert(p.pid, scopeRes.app);
                 continue;
+            }
+            if (scopeRes.status == ScopeResolveStatus::Rejected) {
+                rejectedPids.insert(p.pid);
+                continue;
+            }
+            if (scopeRes.scopeFallback.has_value()) {
+                scopeFallbackMap.insert(p.pid, *scopeRes.scopeFallback);
             }
         }
 
-        if (p.cgroupPath.contains(QStringLiteral("/background.slice/")) ||
-            p.cgroupPath.contains(QStringLiteral("/session.slice/"))) {
+        if (isExcludedSlicePath(p.cgroupPath)) {
             continue;
         }
 
-        const QString exeBase = QFileInfo(p.exePath).fileName();
-        if (const DesktopAppMeta* meta = m_desktopIndex.findByProcess(p.name, exeBase, p.cmdline)) {
+        const QString exeBase = cleanExeBasename(p.exePath);
+        if (const DesktopAppMeta* meta = desktopIndex.findByProcess(p.name, exeBase, p.cmdline)) {
             pidAppMap.insert(p.pid,
                              ResolvedApp{
                                  QStringLiteral("desktop:%1").arg(meta->desktopId.toLower()),
@@ -887,7 +1108,9 @@ QVector<ApplicationInfo> ProcessCollector::buildApplications(
 
     // Aşama 3: Eşleşmemiş kullanıcı süreçlerini PPID soy ağacındaki masaüstü uygulamasına bağla
     for (const ProcessInfo& p : processes) {
-        if (p.uid != m_currentUid || p.isKernelThread || pidAppMap.contains(p.pid)) {
+        if (p.uid != currentUid || p.isKernelThread ||
+            pidAppMap.contains(p.pid) || rejectedPids.contains(p.pid) ||
+            isExcludedSlicePath(p.cgroupPath)) {
             continue;
         }
 
@@ -908,6 +1131,13 @@ QVector<ApplicationInfo> ProcessCollector::buildApplications(
                 break;
             }
             curPpid = processes[*pIdxIt].ppid;
+        }
+    }
+
+    // Aşama 1/2/3'te .desktop eşleşmeyen gerçek app-/flatpak- kapsamlarını koru
+    for (auto it = scopeFallbackMap.cbegin(); it != scopeFallbackMap.cend(); ++it) {
+        if (!pidAppMap.contains(it.key()) && !rejectedPids.contains(it.key())) {
+            pidAppMap.insert(it.key(), it.value());
         }
     }
 

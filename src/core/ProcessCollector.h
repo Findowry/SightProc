@@ -80,6 +80,12 @@ public:
         double safeDtSec,
         const std::unordered_map<std::string, DrmClientState>& prevClients,
         std::unordered_map<std::string, DrmClientState>& nextClients);
+    [[nodiscard]] static QString unescapeSystemdAppId(const QString& input);
+    [[nodiscard]] static QString extractScopeAppId(const QString& rawUnit);
+    [[nodiscard]] static QVector<ApplicationInfo> buildApplicationsWithIndex(
+        const QVector<ProcessInfo>& processes,
+        const DesktopEntryIndex& desktopIndex,
+        std::uint32_t currentUid);
 
 private:
     struct ProcKey {

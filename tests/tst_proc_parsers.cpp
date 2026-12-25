@@ -1,6 +1,10 @@
+#include "core/DesktopEntryIndex.h"
 #include "core/ProcMapsParser.h"
 #include "core/ProcessCollector.h"
 
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <cstdint>
@@ -470,6 +474,235 @@ private slots:
         QCOMPARE(fullRes.error, ProcMapsError::None);
         QVERIFY(!fullRes.truncated);
         QCOMPARE(fullRes.libraries.size(), 2);
+    }
+
+    void systemdScopeUnescapeUtf8AndMalformed() {
+        // Basic ASCII hex escape
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(QStringLiteral("firefox\\x2dnightly")),
+                 QStringLiteral("firefox-nightly"));
+
+        // Multi-byte UTF-8 escape: "örnek-uygulama" (\xc3\xb6 = 'ö') and "ışık" (\xc4\xb1\xc5\x9f\xc4\xb1k)
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(
+                     QStringLiteral("\\xc3\\xb6rnek\\x2duygulama")),
+                 QString::fromUtf8("örnek-uygulama"));
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(
+                     QStringLiteral("\\xc4\\xb1\\xc5\\x9f\\xc4\\xb1k")),
+                 QString::fromUtf8("ışık"));
+
+        // Truncated and invalid escape sequences must not crash or read out of bounds
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(QStringLiteral("")), QStringLiteral(""));
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(QStringLiteral("foo\\x")),
+                 QStringLiteral("foo\\x"));
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(QStringLiteral("foo\\x2")),
+                 QStringLiteral("foo\\x2"));
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(QStringLiteral("foo\\xZZbar")),
+                 QStringLiteral("foo\\xZZbar"));
+        QCOMPARE(ProcessCollector::unescapeSystemdAppId(QStringLiteral("foo\\x2Z")),
+                 QStringLiteral("foo\\x2Z"));
+
+        // NUL byte (\x00) must never inject an embedded NUL character
+        const QString noNul =
+            ProcessCollector::unescapeSystemdAppId(QStringLiteral("foo\\x00bar"));
+        QCOMPARE(noNul, QStringLiteral("foobar"));
+        QVERIFY(!noNul.contains(QChar(0)));
+    }
+
+    void systemdScopeExtractEscapedAndUnescapedHyphenated() {
+        // Escaped \x2d across .scope, @<random>.service, and .slice
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-firefox\\x2dnightly-98765.scope")),
+                 QStringLiteral("firefox-nightly"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-gnome-firefox\\x2desr-12345.scope")),
+                 QStringLiteral("firefox-esr"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-KDE-org.kde.dolphin-3a4b5c6d7e8f.scope")),
+                 QStringLiteral("org.kde.dolphin"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-org.kde.kate-f47ac10b-58cc-4372-a567-0e02b2c3d479.scope")),
+                 QStringLiteral("org.kde.kate"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-flatpak-com.spotify.Client-4242.scope")),
+                 QStringLiteral("com.spotify.Client"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("flatpak-org.mozilla.firefox-4242.scope")),
+                 QStringLiteral("org.mozilla.firefox"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-brave\\x2dbrowser@12345.service")),
+                 QStringLiteral("brave-browser"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-gnome-org.gnome.Nautilus@autostart.service")),
+                 QStringLiteral("org.gnome.Nautilus"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-google\\x2dchrome.slice")),
+                 QStringLiteral("google-chrome"));
+
+        // UTF-8 escaped AppID in scope
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-\\xc3\\xb6rnek\\x2duygulama-42.scope")),
+                 QString::fromUtf8("örnek-uygulama"));
+
+        // Unescaped hyphenated AppIDs must NOT have their leading word swallowed as <launcher>-
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-firefox-esr-12345.scope")),
+                 QStringLiteral("firefox-esr"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-firefox-esr.scope")),
+                 QStringLiteral("firefox-esr"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-visual-studio-code@12345.service")),
+                 QStringLiteral("visual-studio-code"));
+        QCOMPARE(ProcessCollector::extractScopeAppId(
+                     QStringLiteral("app-my-cool-app.slice")),
+                 QStringLiteral("my-cool-app"));
+    }
+
+    void buildApplicationsPipelineMatchingRejectionDeletedAndSlices() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        auto writeDesktop = [&](const QString& fileName, const QByteArray& content) {
+            QFile f(tempDir.path() + QLatin1Char('/') + fileName);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(content), content.size());
+            f.close();
+        };
+
+        writeDesktop(QStringLiteral("firefox-nightly.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Firefox Nightly\n"
+                     "Icon=firefox-nightly\n"
+                     "Exec=/usr/bin/firefox-nightly %u\n");
+
+        writeDesktop(QStringLiteral("firefox-esr.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Firefox ESR\n"
+                     "Icon=firefox-esr\n"
+                     "Exec=/usr/bin/firefox-esr %u\n");
+
+        writeDesktop(QStringLiteral("kate.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Kate\n"
+                     "Icon=kate\n"
+                     "Exec=/usr/bin/kate %U\n");
+
+        writeDesktop(QStringLiteral("hidden-helper.desktop"),
+                     "[Desktop Entry]\n"
+                     "Type=Application\n"
+                     "Name=Hidden Helper\n"
+                     "Icon=utilities-system-monitor\n"
+                     "Exec=/usr/bin/kate\n"
+                     "NoDisplay=true\n");
+
+        DesktopEntryIndex index;
+        index.loadFromDirectories({tempDir.path()});
+        QVERIFY(index.isLoaded());
+
+        constexpr std::uint32_t kUid = 1000;
+        auto makeProc = [&](int pid,
+                            int ppid,
+                            const QString& name,
+                            const QString& exePath,
+                            const QString& cgroupPath) {
+            ProcessInfo p;
+            p.pid = pid;
+            p.ppid = ppid;
+            p.uid = kUid;
+            p.name = name;
+            p.exePath = exePath;
+            p.cgroupPath = cgroupPath;
+            p.startTimeTicks = static_cast<std::uint64_t>(pid) * 100ULL;
+            return p;
+        };
+
+        QVector<ProcessInfo> procs;
+
+        // 1. Escaped \x2d scope -> Stage 1 Matched (firefox-nightly)
+        procs.push_back(makeProc(
+            100, 1, QStringLiteral("firefox-bin"), QStringLiteral("/opt/ff/firefox-bin"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-gnome-firefox\\x2dnightly-54321.scope")));
+
+        // 2. Unescaped hyphenated scope -> Stage 1 Matched (firefox-esr)
+        procs.push_back(makeProc(
+            101, 1, QStringLiteral("esr-bin"), QStringLiteral("/opt/ff/esr-bin"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-firefox-esr-99999.scope")));
+
+        // 3. Rejected (NoDisplay=true) must NOT leak to Stage 2 even though exePath is /usr/bin/kate
+        //    and must NOT inherit parent app in Stage 3 (ppid = 100)
+        procs.push_back(makeProc(
+            102, 100, QStringLiteral("kate"), QStringLiteral("/usr/bin/kate"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "app-hidden\\x2dhelper-12345.scope")));
+
+        // 4. Rejected (isSessionHelperUnit: plasma-krunner) must NOT leak to Stage 2 or Stage 3
+        procs.push_back(makeProc(
+            103, 100, QStringLiteral("kate"), QStringLiteral("/usr/bin/kate"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "plasma-krunner.service")));
+
+        // 5. NotMatched in Stage 1 (unknown scope under app.slice) MUST fall through to Stage 2
+        //    and match kate.desktop even when exePath has trailing " (deleted)"!
+        procs.push_back(makeProc(
+            104, 1, QStringLiteral("kate-upgraded"), QStringLiteral("/usr/bin/kate (deleted)"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "custom-unregistered.service")));
+
+        // 6. Normal child of PID 104 (in app.slice, unmatched exe) -> Stage 3 inherits Kate
+        procs.push_back(makeProc(
+            105, 104, QStringLiteral("kio-worker"), QStringLiteral("/usr/libexec/kio-worker"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                           "custom-unregistered.service")));
+
+        // 7. Child of PID 100 in /session.slice/ -> Stage 3 MUST exclude it
+        procs.push_back(makeProc(
+            106, 100, QStringLiteral("session-agent"), QStringLiteral("/usr/libexec/session-agent"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/session.slice/"
+                           "helper.service")));
+
+        // 8. Child of PID 100 in /background.slice/ -> Stage 3 MUST exclude it
+        procs.push_back(makeProc(
+            107, 100, QStringLiteral("bg-indexer"), QStringLiteral("/usr/libexec/bg-indexer"),
+            QStringLiteral("/user.slice/user-1000.slice/user@1000.service/background.slice/"
+                           "indexer.service")));
+
+        const QVector<ApplicationInfo> apps =
+            ProcessCollector::buildApplicationsWithIndex(procs, index, kUid);
+
+        auto findAppByDesktopId = [&](const QString& desktopId) -> const ApplicationInfo* {
+            for (const ApplicationInfo& app : apps) {
+                if (app.desktopId == desktopId) {
+                    return &app;
+                }
+            }
+            return nullptr;
+        };
+
+        QCOMPARE(apps.size(), 3);
+
+        const ApplicationInfo* ffNightly = findAppByDesktopId(QStringLiteral("firefox-nightly"));
+        QVERIFY(ffNightly != nullptr);
+        QCOMPARE(ffNightly->pids, QVector<int>({100}));
+
+        const ApplicationInfo* ffEsr = findAppByDesktopId(QStringLiteral("firefox-esr"));
+        QVERIFY(ffEsr != nullptr);
+        QCOMPARE(ffEsr->pids, QVector<int>({101}));
+
+        const ApplicationInfo* kate = findAppByDesktopId(QStringLiteral("kate"));
+        QVERIFY(kate != nullptr);
+        QCOMPARE(kate->pids, QVector<int>({104, 105}));
+
+        // Rejected (102, 103) and excluded slices (106, 107) must not appear in ANY application
+        for (const ApplicationInfo& app : apps) {
+            QVERIFY(!app.pids.contains(102));
+            QVERIFY(!app.pids.contains(103));
+            QVERIFY(!app.pids.contains(106));
+            QVERIFY(!app.pids.contains(107));
+        }
     }
 };
 
