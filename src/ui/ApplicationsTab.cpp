@@ -143,22 +143,7 @@ void ApplicationsTab::changeEvent(QEvent* event) {
 }
 
 void ApplicationsTab::onProcessSnapshot(const ProcessSnapshot& snapshot) {
-    const int selfPid = static_cast<int>(::getpid());
-    QVector<ApplicationInfo> filtered;
-    filtered.reserve(snapshot.applications.size());
-    for (ApplicationInfo app : snapshot.applications) {
-        app.pids.removeAll(selfPid);
-        app.instances.erase(
-            std::remove_if(app.instances.begin(), app.instances.end(),
-                           [selfPid](const ProcessInstanceRef& ref) {
-                               return ref.pid == selfPid;
-                           }),
-            app.instances.end());
-        if (!app.pids.isEmpty() || !app.instances.isEmpty()) {
-            filtered.push_back(std::move(app));
-        }
-    }
-    m_model->updateApplications(filtered);
+    m_model->updateApplications(snapshot.applications);
     updateCountLabel();
 }
 
@@ -201,12 +186,19 @@ void ApplicationsTab::onContextMenuRequested(const QPoint& pos) {
     menu->setAttribute(Qt::WA_DeleteOnClose);
     const QPointer<ApplicationsTab> self(this);
 
+    const int selfPid = static_cast<int>(::getpid());
+    const bool hasNonSelfInstance = std::any_of(
+        app.instances.cbegin(), app.instances.cend(),
+        [selfPid](const ProcessInstanceRef& inst) { return inst.pid != selfPid; });
+
     QAction* closeAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("window-close")),
         trText("Close Application (SIGTERM)", "Uygulamayı Kapat (SIGTERM)"));
+    closeAct->setEnabled(hasNonSelfInstance);
     QAction* killAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("edit-delete")),
         trText("Force Quit (SIGKILL)", "Zorla Sonlandır (SIGKILL)"));
+    killAct->setEnabled(hasNonSelfInstance);
     menu->addSeparator();
     QAction* showProcsAct = menu->addAction(
         QIcon::fromTheme(QStringLiteral("system-run")),
